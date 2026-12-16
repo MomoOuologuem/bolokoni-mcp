@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bolokoni-mcp"
+description = "MCP server that lets an AI assistant use your desktop: macOS, GNOME and KDE Plasma"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.9"
+dynamic = ["version"]
+keywords = ["mcp", "desktop", "automation", "wayland", "gnome", "kde", "macos"]
+
+[project.urls]
+Repository = "https://github.com/MomoOuologuem/bolokoni-mcp"
+
+[project.scripts]
+bolokoni-mcp = "bolokoni_mcp.__main__:main"
+
+[tool.setuptools]
+packages = ["bolokoni_mcp"]
+
+[tool.setuptools.dynamic]
+version = { attr = "bolokoni_mcp.__version__" }

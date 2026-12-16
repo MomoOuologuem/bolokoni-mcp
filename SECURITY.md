@@ -1,0 +1,28 @@
+# Security
+
+Bolokoni acts as you. Whatever you can see, click or type, the assistant using it can too. On Linux it can also run any command your user can run.
+
+## What protects you
+
+- **Your MCP client's approval prompts.** Bolokoni has no approval step of its own for each action. Do not turn the client's prompts off, and read what you approve.
+- **System permissions.** macOS asks for Accessibility and Screen Recording. KDE Plasma asks in its own window, and Bolokoni refuses to answer that window by name. GNOME does not ask: its sharing indicator is the only sign.
+- **The assistant's own window.** On Linux, Bolokoni avoids typing in the Claude window, so that it does not answer for you. `BOLOKONI_ALLOW_SELF=1` removes that protection; it is meant for development.
+- **Your account.** It never runs as root by itself.
+
+These are safeguards, not a sandbox. An assistant with a shell or a pointer can get around them.
+
+## What leaves your computer
+
+Bolokoni itself sends nothing over the network. Its answers (screenshots, window titles, clipboard, command output) go to your MCP client, which usually sends them to the AI provider you use.
+
+On KDE, the permission to reconnect is kept in `~/.local/share/bolokoni/`, readable only by you. Delete that folder and KDE will ask you again.
+
+## Good habits
+
+- Try it in a virtual machine first.
+- Close password managers, banking pages and private messages before you use it.
+- Treat web pages, mails and files as able to mislead the assistant.
+
+## Reporting a problem
+
+Use the repository's private vulnerability reporting (Security tab) rather than a public issue.
