@@ -373,6 +373,7 @@ class KdeDesktop(Desktop):
     def __init__(self):
         super().__init__()
         self.node = self.size = self.pending = self.turn = None
+        self.at = (0, 0)  # place of the shared screen among the screens
         self.count = 0
 
     def locked(self):
@@ -480,7 +481,7 @@ class KdeDesktop(Desktop):
             with os.fdopen(fd, "w") as f:
                 f.write(r["restore_token"])
         self.node, props = r["streams"][0]
-        self.size = props.get("size")
+        self.size, self.at = props.get("size"), props.get("position") or (0, 0)
         path = self.rd
 
         def closed(*_):
@@ -601,7 +602,8 @@ def kde_windows(everything=False):
         var g = function(r) { return [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)]; };
         return workspace.stackingOrder.filter(function(w) { return !w.deleted && (V.all || w.normalWindow || w.dialog || w.utility); })
             .map(function(w) { return {id: String(w.internalId), cls: String(w.resourceClass), file: String(w.desktopFileName || ''),
-                title: String(w.caption), pid: w.pid, popup: w.popupWindow, on: w.active, min: w.minimized, frame: g(w.frameGeometry),
+                title: String(w.caption), pid: w.pid, popup: w.popupWindow, on: w.active, min: w.minimized,
+                desk: w.onAllDesktops || !w.desktops.length || w.desktops.indexOf(workspace.currentDesktop) >= 0 ? '' : String(w.desktops[0].name), frame: g(w.frameGeometry),
                 client: g(w.clientGeometry), buffer: g(w.bufferGeometry)}; });""", all=everything)
     for w in rows:
         w["app"] = (w["file"] or w["cls"] or "unknown").removesuffix(".desktop").split(".")[-1].lower()
@@ -609,23 +611,44 @@ def kde_windows(everything=False):
 
 
 def kde_act(wid, action):
+    """Act on one window through KWin: neither the pointer nor the permission dialog is involved."""
     return kwin("""
         var w = workspace.stackingOrder.filter(function(w) { return String(w.internalId) === V.id; })[0];
         if (!w) return false;
         if (V.act === 'close') w.closeWindow();
         else if (V.act === 'minimize') w.minimized = true;
         else {
-            if (w.minimized) w.minimized = false;
-            if (V.act === 'maximize') w.setMaximize(true, true);
-            if (V.act === 'restore') w.setMaximize(false, false);
+            var small = w.minimized;
+            if (small) w.minimized = false;
             workspace.activeWindow = w;
+            if (small && V.act === 'restore') return true;  // back as it was before
+            if (V.act === 'maximize') w.setMaximize(true, true);
+            if (V.act === 'restore' || V.act === 'left' || V.act === 'right') {
+                if (w.fullScreen) w.fullScreen = false;
+                w.setMaximize(false, false);
+            }
+            if (V.act === 'restore' && w.tile) w.tile = null;
+            if (V.act === 'left') workspace.slotWindowQuickTileLeft();
+            if (V.act === 'right') workspace.slotWindowQuickTileRight();
         }
         return true;""", id=wid, act=action)
 
 
-def kde_origin(win):
-    """Screen position of (0, 0) of an accessible window: KWin knows it exactly."""
-    pid, (x, y, w, h) = win.get_process_id(), box_of(win)
+def kde_focus(wid):
+    """Give the keyboard focus to this very window, on whatever virtual desktop it is."""
+    for attempt in range(2):
+        if attempt or not any(k["id"] == wid and k["on"] for k in kde_windows(True)):
+            kde_act(wid, "focus")
+        for _ in range(12):
+            if any(k["id"] == wid and k["on"] for k in kde_windows(True)):
+                return True
+            time.sleep(0.06)
+    return False
+
+
+def kde_place(win):
+    """(KWin window, box) of an accessible window, or None."""
+    pid, (_x, _y, w, h) = win.get_process_id(), box_of(win)
     gtk = (win.get_application().get_toolkit_name() or "").upper().startswith("GTK")
     name, best = norm(win.get_name()), None
     for k in kde_windows(True):
@@ -634,11 +657,102 @@ def kde_origin(win):
         # GTK may count its shadow (buffer) or give the position of the window inside it (x, y).
         box = min([k["client"]] + ([k["frame"], k["buffer"]] if gtk else []), key=lambda b: abs(b[2] - w) + abs(b[3] - h))
         fit = abs(box[2] - w) + abs(box[3] - h)
-        score = (0 if name and name in norm(k["title"]) else 1, fit)
+        score = (0 if name and name in norm(k["title"]) else 1, fit, not k["on"])
         if fit <= 4 or (score[0] == 0 and fit < 200):
             if best is None or score < best[0]:
-                best = (score, box)
-    return (best[1][0] - x, best[1][1] - y) if best else None
+                best = (score, k, box)
+    return best and best[1:]
+
+
+def kde_origin(win):
+    """Position of (0, 0) of an accessible window in the shared screen: KWin knows it exactly."""
+    found = kde_place(win)
+    if not found:
+        return None
+    (x, y, _w, _h), box, at = box_of(win), found[1], desk().at
+    return box[0] - x - at[0], box[1] - y - at[1]
+
+
+KDE_CONSENT = ("remote control", "controle a distance", "screen sharing", "partage d'ecran")
+
+
+def kde_guard(w):
+    if w["app"] == "kde" and norm(w["title"]) in KDE_CONSENT:
+        raise ToolError("This dialog decides what you may control: only the user can answer it. Ask them to, then go on.")
+
+
+def kde_window(a, act, want):
+    """The window tool on Plasma: KWin acts on the exact window, without moving the pointer."""
+    if desk().locked():
+        raise ToolError("The screen is locked. Ask the user to unlock the session.")
+    rows = list(reversed(kde_windows()))
+    line = lambda w: f"{w['app']} - {w['title']}" + (" (minimized)" if w["min"] else "")
+    hits = ([w for w in rows if want in (norm(w["app"]), norm(w["title"]), norm(f"{w['app']} - {w['title']}"))]
+            or [w for w in rows if want in norm(w["app"]) or want in norm(w["title"])]
+            or [w for w in rows if same_app(want, w["app"])])
+    if not hits:
+        raise ToolError(f"No window matches '{want}'. Open windows: " + "; ".join(map(line, rows)))
+    if act == "close" and len(hits) > 1:
+        raise ToolError("Several windows match, give the exact title: " + "; ".join(map(line, hits)))
+    if act == "restore":
+        hits.sort(key=lambda w: not w["min"])
+    w = hits[0]
+    if act != "focus" and w["app"].startswith("claude"):
+        raise ToolError("The Claude app itself cannot be changed with this tool.")
+    kde_guard(w)
+    kde_act(w["id"], act)
+    if act == "close":
+        for _ in range(15):
+            time.sleep(0.08)
+            if not any(k["id"] == w["id"] for k in kde_windows(True)):
+                return [text("Closed." + focus_note())]
+        return [text("Asked to close, but the window is still there: it may be asking for confirmation. Look before going on." + focus_note())]
+    if act != "minimize" and not kde_focus(w["id"]):
+        raise ToolError(f"Could not bring {line(w)} forward.")
+    time.sleep(0.3)
+    return [text("Done." + focus_note() + (names_hint() if act == "focus" else ""))]
+
+
+def menu_paths(root, seconds=3.0):
+    """(item, 'Menu > Item', has a submenu) for the menus of a window's menu bar, closed ones included."""
+    end, stack, bars = time.time() + seconds, [(root, 0)], []
+    while stack and time.time() < end and not bars:
+        n, depth = stack.pop(0)
+        for i in range(min(n.get_child_count(), 40)):
+            c = n.get_child_at_index(i)
+            if c and c.get_role_name() == "menu bar":
+                bars.append(c)
+            elif c and depth < 3:
+                stack.append((c, depth + 1))
+    stack = [(b, "", 0) for b in bars]
+    while stack and time.time() < end:
+        n, path, depth = stack.pop()
+        for i in range(min(n.get_child_count(), 100)):
+            try:
+                c = n.get_child_at_index(i)
+                if not c:
+                    continue
+                name, more = " ".join((c.get_name() or "").split()), c.get_child_count() > 0
+            except GLib.Error:
+                continue
+            here = (f"{path} > {name}" if path else name) if name else path
+            if name and depth:
+                yield c, here, more
+            if more and depth < 6:
+                stack.append((c, here, depth + 1))
+
+
+def plain(v):
+    return norm(v).rstrip(". ") or norm(v)  # "Save As..." is also "Save As"
+
+
+def closed_menu_item(root, want):
+    """Choose an item without opening its menu: (node, path), or None. want may be a path, 'View > Sort By > Size'."""
+    want = [plain(p) for p in want.split(">") if p.strip()]
+    hits = [(n, p) for n, p, more in menu_paths(root) if not more and [plain(x) for x in p.split(" > ")][-len(want):] == want]
+    if len(hits) > 1:
+        raise ToolError("Several menu items have this name, give the path: " + "; ".join(p for _n, p in hits[:12]))
+    return hits[0] if hits else None
 
 
 def kde_find_root(app):
@@ -666,8 +780,7 @@ def kde_find_root(app):
                     for w in reversed(rows) if test(w)), None)
         if not hit:
             raise ToolError(f"No open window matches '{app}'. Use list_windows or open_application.")
-    if hit["app"] == "kde" and norm(hit["title"]) in ("remote control", norm("Contrôle à distance")):
-        raise ToolError("This dialog decides what you may control: only the user can answer it. Ask them to, then go on.")
+    kde_guard(hit)
     node = next((a for a in apps if a.get_process_id() == hit["pid"]), None)
     if not node:
         raise ToolError(f"{hit['app']} does not describe its interface. Use screenshot and click.")
@@ -816,6 +929,9 @@ def guard_self():
 
 
 def t_windows(a):
+    if KDE:
+        extra = lambda w: (" (minimized)" if w["min"] else "") + (f" (on {w['desk']})" if w["desk"] else "")
+        return [text("\n".join(f"{'* ' if w['on'] else '  '}{w['app']} - {w['title']}{extra(w)}" for w in reversed(kde_windows())) or "No window is open.")]
     return [text("\n".join(f"{'* ' if on else '  '}{n} - {t}" for n, t, on in windows()) or "No window reported.")]
 
 
@@ -1380,6 +1496,20 @@ def click_named(a):
     found, best = matches([e for e in elements(root, stop=exact) if e.name], a["name"], a.get("role") or "")
     if not found:  # rows scrolled out of view
         found, best = matches([e for e in elements(root, stop=exact, hidden_rows=True) if e.name], a["name"], a.get("role") or "")
+    if KDE and not shell and not menu_open and (not found or best) and norm(a.get("role")) in ("", "menu item"):
+        item = closed_menu_item(root, a["name"])
+        if item:
+            node, path = item
+            if not fresh(node).get_state_set().contains(Atspi.StateType.ENABLED):
+                raise ToolError(f"{path} is greyed out.")
+            here = kde_place(window_of(node))
+            if not here or not kde_focus(here[0]["id"]):
+                raise ToolError(f"Could not bring {app} forward.")
+            act = click_action(node)
+            if not act or not act[0].do_action(act[1]):
+                raise ToolError(f"{path} refused the click. Open its menu first.")
+            time.sleep(0.4)
+            return [text(f"Chose {path} in {app}." + focus_note())]
     found = [e for rank, e in found if rank == best]
     # A button and the label inside it are the same thing: keep the first of each described name.
     targets, described = [], set()
@@ -1439,7 +1569,8 @@ def click_named(a):
         if not node:
             break
     in_menu = "menu item" in e.role or (hit and "menu item" in node.get_role_name())
-    if not bring_forward(app):
+    here = kde_place(window_of(e.node)) if KDE and not menu_open else None
+    if not (kde_focus(here[0]["id"]) if here else bring_forward(app)):  # the very window, when there are several
         raise ToolError(f"Could not bring {app} forward.")
     if in_menu and KDE and w > 1 and (owner.get_toolkit_name() or "").upper() == "QT":  # exact positions there, menus included
         origin = window_origin(window_of(e.node))
@@ -1507,9 +1638,7 @@ def t_wait_for(a):
 
 
 def wm_key(act):
-    """Do a window action on the window in front: through KWin, or the shortcut GNOME has for it."""
-    if KDE:
-        return kde_act(next(k["id"] for k in kde_windows() if k["on"]), act)
+    """Do a window action on the window in front, with the shortcut GNOME has for it."""
     key, default = {"close": ("close", "alt+F4"), "minimize": ("minimize", "super+h"),
                     "maximize": ("maximize", "super+Up"), "restore": ("unmaximize", "super+Down")}[act]
     try:
@@ -1522,12 +1651,17 @@ def wm_key(act):
     press(default)
 
 
+WINDOW_ACTIONS = ("focus", "close", "minimize", "maximize", "restore") + (("left", "right") if KDE else ())
+
+
 def t_window(a):
     act, want = norm(a.get("action") or "focus"), norm(a.get("window") or a.get("app") or a.get("name") or "")
-    if act not in ("focus", "close", "minimize", "maximize", "restore"):
-        raise ToolError("action must be focus, close, minimize, maximize or restore.")
+    if act not in WINDOW_ACTIONS:
+        raise ToolError("action must be " + ", ".join(WINDOW_ACTIONS) + ".")
     if not want:
         raise ToolError("Give the window title or application name in 'window' (see list_windows).")
+    if KDE:
+        return kde_window(a, act, want)
     desk().ensure()
     hits = [w for w in windows() if want in (norm(w[0]), norm(w[1]))] or [w for w in windows() if want in norm(w[0]) or want in norm(w[1])]
     hits = hits or [w for w in windows() if same_app(want, w[0])]
@@ -1544,10 +1678,7 @@ def t_window(a):
         for _ in range(8):  # cycle inside the application until the right title is in front
             if (active_window() or ("", ""))[1] == title:
                 break
-            if KDE:
-                kde_act(next(k["id"] for k in kde_windows() if k["app"] == app and k["title"] == title), "focus")
-            else:
-                press("alt+grave")
+            press("alt+grave")
             time.sleep(0.3)
         else:
             raise ToolError(f"Could not reach the window '{title}'.")
@@ -2011,11 +2142,12 @@ TOOLS = {
     "list_windows": (t_windows, "List open windows as text; * marks the one with the keyboard focus. Useful if you cannot see images.", {}, [], True, False),
     "find_elements": (t_find, "List the buttons, fields, menus, rows and labels of the window in use, as text. Filter by name or role. app: another application, or 'desktop' for the dock and top bar. Faster than a screenshot, and works without seeing images.",
                       {"name": S, "role": S, "app": S}, [], True, False),
-    "click_element": (t_click_element, "Click a button, menu, link, list row or text field by its visible name, for example {\"name\": \"Downloads\"}. First choice for every click: it finds the exact position itself. Names are in the language of the interface. double=true double-clicks, for example to open a file or folder.",
+    "click_element": (t_click_element, "Click a button, menu, link, list row or text field by its visible name, for example {\"name\": \"Downloads\"}. First choice for every click: it finds the exact position itself. Names are in the language of the interface. double=true double-clicks, for example to open a file or folder."
+                      + (" An item of a closed menu is chosen directly, also by its path: \"View > Sort By > Size\"." if KDE else ""),
                       {"name": {"type": "string", "description": "Text shown on the element. Not a CSS selector."}, "role": S, "app": S, "double": B, "selector": {"type": "string", "description": "Same as name."}}, [], False, True),
     "wait_for": (t_wait_for, "Wait until an element (name) or a window (window) appears, or disappears with gone=true. Use it after an action that takes time, instead of repeated screenshots. timeout in seconds, 60 at most.",
                  {"name": S, "window": S, "role": S, "app": S, "gone": B, "timeout": N}, [], True, True),
-    "window": (t_window, "Act on an open window: action focus, close, minimize, maximize or restore. window: its title or application name. Use this to close a window, for example {\"window\": \"Files\", \"action\": \"close\"}.",
+    "window": (t_window, "Act on an open window: action " + ", ".join(WINDOW_ACTIONS) + (" (left and right: half of the screen)" if KDE else "") + ". window: its title or application name. Use this to close a window, for example {\"window\": \"Files\", \"action\": \"close\"}.",
                {"action": S, "window": S, "app": {"type": "string", "description": "Same as window."}}, [], False, True),
     "open_application": (t_open_app, "Open a desktop application on the user's computer by name (for example Terminal, Files, Firefox) and bring it forward.", {"name": S, "application": {"type": "string", "description": "Same as name."}}, [], False, True),
     "open_url": (t_open_url, "Open a web address in the default browser.", {"url": S}, ["url"], False, True),

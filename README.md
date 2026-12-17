@@ -15,9 +15,11 @@
 | Click, drag, scroll, type, shortcuts | yes | yes | yes |
 | Open applications and web addresses, clipboard | yes | yes | yes |
 | Several actions in one call (`batch`) | yes | yes | yes |
-| Click a button, menu or file **by its name** | no | yes | yes |
-| List, focus, minimize, maximize, close windows | no | yes | yes |
-| Wait for a window or text to appear | no | yes | yes |
+| Click a button, menu or file **by its name** | yes | yes | yes |
+| Choose an item of a closed menu (`View > Sort By > Size`) | yes | no | yes |
+| List, focus, minimize, maximize, close windows | yes | yes | yes |
+| Put a window on the left or right half of the screen | yes | no | yes |
+| Wait for a window or text to appear | yes | yes | yes |
 | Run shell commands | no | yes | yes |
 
 On Linux the pointer glides to its target, so you can follow what is happening.
@@ -80,7 +82,8 @@ Optional environment variables:
 
 - Tested on macOS 15 (Intel), Debian 12 with GNOME 43 and Kali Linux with Plasma 6.7. Other versions may need work.
 - Linux: Wayland sessions only, and a single screen has been tested.
-- macOS: the main screen only.
+- macOS: screenshots show the main screen only.
+- macOS: browsers and applications built on Chromium describe their content only when asked. Bolokoni asks them, which can make them slightly slower until they are restarted.
 - Clicking by name needs applications that describe their interface to assistive tools. For the others, the assistant uses screenshots and coordinates.
 - Folders with hundreds of items can take several seconds per click.
 
