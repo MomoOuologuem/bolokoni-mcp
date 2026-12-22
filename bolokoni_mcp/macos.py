@@ -41,6 +41,7 @@ JPEG_QUALITY = float(os.environ.get("BOLOKONI_JPEG_QUALITY", "0.6"))
 SETTLE = float(os.environ.get("BOLOKONI_SETTLE", "0.3"))
 
 from . import __version__ as SERVER_VERSION  # noqa: E402
+from .util import norm, match_elements  # noqa: E402
 
 # ------------------------------------------------------------ frameworks ----
 def _fw(name):
@@ -108,6 +109,8 @@ CGContextSetRGBStrokeColor = _sig(_cg, "CGContextSetRGBStrokeColor", None, c_voi
 CGContextSetLineWidth = _sig(_cg, "CGContextSetLineWidth", None, c_void_p, c_double)
 CGContextFillEllipseInRect = _sig(_cg, "CGContextFillEllipseInRect", None, c_void_p, CGRect)
 CGContextStrokeEllipseInRect = _sig(_cg, "CGContextStrokeEllipseInRect", None, c_void_p, CGRect)
+CGContextFillRect = _sig(_cg, "CGContextFillRect", None, c_void_p, CGRect)
+CGContextStrokeRect = _sig(_cg, "CGContextStrokeRect", None, c_void_p, CGRect)
 CGContextRelease = _sig(_cg, "CGContextRelease", None, c_void_p)
 CGPreflightScreenCaptureAccess = _sig(_cg, "CGPreflightScreenCaptureAccess", c_bool)
 AXIsProcessTrusted = _sig(_cg, "AXIsProcessTrusted", c_bool)
@@ -285,6 +288,7 @@ def t_screenshot(args):
     pw, ph = screen_points()
     max_w = int(args.get("max_width") or MAX_WIDTH)
     quality = float(args.get("quality") or JPEG_QUALITY)
+    highlight = bool(args.get("highlight"))
     img = CGDisplayCreateImage(CGMainDisplayID())
     if img:
         try:
@@ -296,16 +300,81 @@ def t_screenshot(args):
             scaled = _render(img, w, h, cursor=(c.x / sx, c.y / sy))
         finally:
             CGImageRelease(img)
+        if highlight:
+            try:
+                scaled, lines = _draw_highlights(scaled, sx, sy)
+            except Exception as e:
+                lines = f"(highlight unavailable: {e})"
+            else:
+                lines = "\n".join(lines)
         try:
             jpeg = _encode_jpeg(scaled, quality)
         finally:
             CGImageRelease(scaled)
     else:
         jpeg, w, h = _capture_fallback(min(max_w, pw * 2))
+        lines = ""
     _scale.update(x=pw / w, y=ph / h, w=w, h=h)
     cx, cy = _px(_cursor())
-    return _img_content(jpeg, f"Screenshot {w}x{h} px (screen {pw}x{ph} pt), cursor at ({cx},{cy}) "
-                              "shown as a red dot. Use these pixel coordinates for actions.")
+    base = f"Screenshot {w}x{h} px (screen {pw}x{ph} pt), cursor at ({cx},{cy}) " \
+           "shown as a red dot. Use these pixel coordinates for actions."
+    if highlight:
+        base += "\nHighlighted clickable elements:\n" + lines
+    return _img_content(jpeg, base)
+
+
+def _draw_highlights(img, sx, sy):
+    """Draw red boxes around clickable elements of the frontmost app.
+
+    Returns (new_image, [description lines]). Boxes are drawn in screenshot
+    pixels; element boxes come from the accessibility tree in screen points.
+    """
+    if not AXIsProcessTrusted():
+        raise RuntimeError("highlight needs the Accessibility permission")
+
+    app = _front()
+    if not app or _is_host(app):
+        raise RuntimeError("no foreground application to highlight")
+    app, roots, _menu = _roots("")
+    elements = _elements(roots, seconds=1.5)
+
+    clickable = [e for e in elements
+                 if e.enabled and e.box and e.role not in ("text", "group", "image", "heading")
+                 and e.name not in ("unnamed field", "password")]
+
+    cs = CGColorSpaceCreateDeviceRGB()
+    ctx = CGBitmapContextCreate(None, CGImageGetWidth(img), CGImageGetHeight(img),
+                                8, 0, cs, 5)
+    CGColorSpaceRelease(cs)
+    if not ctx:
+        raise RuntimeError("cannot create bitmap context")
+    try:
+        CGContextSetInterpolationQuality(ctx, 3)
+        CGContextDrawImage(ctx, CGRect(CGPoint(0, 0),
+                                      CGSize(CGImageGetWidth(img), CGImageGetHeight(img))), img)
+        lines = []
+        for n, e in enumerate(clickable[:25], 1):
+            bx, by, bw, bh = e.box
+            # screen points -> screenshot pixels
+            x0 = round(bx / sx)
+            y0 = round(by / sy)
+            x1 = round((bx + bw) / sx)
+            y1 = round((by + bh) / sy)
+            if x1 <= x0 or y1 <= y0:
+                continue
+            rect = CGRect(CGPoint(x0, y0), CGSize(x1 - x0, y1 - y0))
+            CGContextSetRGBStrokeColor(ctx, 1, 0, 0, 0.9)
+            CGContextSetLineWidth(ctx, 2.0)
+            CGContextStrokeRect(ctx, rect)
+            # small filled square with the number at the top-left corner
+            tag = CGRect(CGPoint(x0, y0), CGSize(10, 10))
+            CGContextSetRGBFillColor(ctx, 1, 0, 0, 0.9)
+            CGContextFillRect(ctx, tag)
+            lines.append(f"{n}: {e.role} \"{e.name}\" at ({x0},{y0})")
+        out = CGBitmapContextCreateImage(ctx)
+    finally:
+        CGContextRelease(ctx)
+    return out, lines
 
 
 def t_zoom(args):
@@ -526,6 +595,33 @@ def t_key(args):
             _post_key(_MOD_KEYCODES[m], False, flags)
         time.sleep(0.015)
     return f"pressed {combo} x{repeat}"
+
+
+HOTKEYS = {
+    "copy": "cmd+c", "paste": "cmd+v", "cut": "cmd+x", "select all": "cmd+a",
+    "undo": "cmd+z", "redo": "cmd+shift+z", "print": "cmd+p", "save": "cmd+s",
+    "new": "cmd+n", "open": "cmd+o", "close": "cmd+w", "quit": "cmd+q",
+    "switch app": "cmd+tab", "switch window": "cmd+`", "spotlight": "cmd+space",
+    "force quit": "cmd+option+esc", "screenshot": "cmd+shift+3",
+    "screenshot selection": "cmd+shift+4", "find": "cmd+f",
+}
+
+
+def t_hotkey(args):
+    """Press a named hotkey (copy, paste, select all…) or a custom key combo."""
+    name = args.get("name") or ""
+    combo = args.get("keys") or ""
+    if name:
+        key = HOTKEYS.get(_norm(name))
+        if not key:
+            known = ", ".join(sorted(HOTKEYS))
+            raise ValueError(f"unknown hotkey {name!r}. Known: {known}")
+        combo = key
+    elif combo:
+        combo = combo.strip()
+    else:
+        raise ValueError("give 'name' (e.g. 'copy') or 'keys' (e.g. 'cmd+c')")
+    return t_key({"keys": combo, "repeat": args.get("repeat", 1)})
 
 
 def t_type(args):
@@ -901,10 +997,8 @@ def _guard_self():
         _activate(_target)
 
 
-def _norm(v):
-    v = unicodedata.normalize("NFKD", v or "")
-    v = " ".join("".join(c for c in v if not unicodedata.combining(c)).lower().split())
-    return v.rstrip(". ") or v  # "Save As…" is also "Save As"
+# norm is imported from .util above; keep the local name as an alias for callers.
+_norm = norm
 
 
 def _find_app(q):
@@ -1533,59 +1627,68 @@ XY = {"x": {"type": "number"}, "y": {"type": "number"}}
 MODS = {"type": "array", "items": {"type": "string", "enum": ["cmd", "ctrl", "alt", "shift", "fn"]}}
 AFTER = {"screenshot_after": {"type": "boolean", "description": "Return a fresh screenshot after the action"},
          "settle": {"type": "number", "description": f"Seconds to wait before that screenshot (default {SETTLE})"}}
-ACTIONS = ("click", "move_mouse", "drag", "scroll", "type_text", "key", "open_application", "open_url",
+ACTIONS = ("click", "move_mouse", "drag", "scroll", "type_text", "key", "hotkey", "open_application", "open_url",
            "click_element", "wait_for", "window")
 
+# (function, description, properties, required, read_only, screenshot_after)
 TOOLS = {
     "screenshot": (t_screenshot, "Capture the main screen (JPEG). Later x/y coordinates refer to its pixels. "
-                                 "The cursor is drawn as a red dot.",
+                                 "The cursor is drawn as a red dot. Set highlight=true to draw red boxes "
+                                 "around the clickable elements of the foreground application "
+                                 "(needs the Accessibility permission).",
                    {"max_width": {"type": "integer", "description": f"Max width, default {MAX_WIDTH}"},
-                    "quality": {"type": "number", "description": f"JPEG quality 0-1, default {JPEG_QUALITY}"}}, []),
+                    "quality": {"type": "number", "description": f"JPEG quality 0-1, default {JPEG_QUALITY}"},
+                    "highlight": {"type": "boolean", "description": "Draw boxes around clickable elements"}}, [], False, False),
     "zoom": (t_zoom, "Full-resolution view of a region [x0,y0,x1,y1] of the last screenshot, to read small text.",
              {"region": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4},
-              "max_width": {"type": "integer"}}, ["region"]),
+              "max_width": {"type": "integer"}}, ["region"], False, False),
     "click": (t_click, "Click at (x,y) screenshot pixels.",
               {**XY, "button": {"type": "string", "enum": ["left", "right", "middle"]},
-               "clicks": {"type": "integer", "enum": [1, 2, 3]}, "modifiers": MODS}, ["x", "y"]),
-    "move_mouse": (t_move, "Move the pointer to (x,y) screenshot pixels (hover).", XY, ["x", "y"]),
+               "clicks": {"type": "integer", "enum": [1, 2, 3]}, "modifiers": MODS}, ["x", "y"], False, True),
+    "move_mouse": (t_move, "Move the pointer to (x,y) screenshot pixels (hover).", XY, ["x", "y"], False, True),
     "drag": (t_drag, "Drag from one point to another (screenshot pixels).",
              {"from_x": {"type": "number"}, "from_y": {"type": "number"}, "to_x": {"type": "number"},
               "to_y": {"type": "number"}, "button": {"type": "string", "enum": ["left", "right"]},
               "modifiers": MODS, "duration": {"type": "number"}},
-             ["from_x", "from_y", "to_x", "to_y"]),
+             ["from_x", "from_y", "to_x", "to_y"], False, True),
     "scroll": (t_scroll, "Scroll, optionally after moving the pointer to (x,y).",
                {**XY, "direction": {"type": "string", "enum": ["up", "down", "left", "right"]},
                 "amount": {"type": "integer", "description": "Wheel ticks (3 lines each), default 3"}},
-               ["direction"]),
+               ["direction"], False, True),
     "type_text": (t_type, "Type text into the focused field (any Unicode; \\n presses Return, \\t Tab).",
-                  {"text": {"type": "string"}, "char_delay": {"type": "number"}}, ["text"]),
+                  {"text": {"type": "string"}, "char_delay": {"type": "number"}}, ["text"], False, True),
     "key": (t_key, "Press a key or combo: 'return', 'esc', 'tab', 'cmd+c', 'cmd+shift+t', 'f5', 'up'... "
                    "Letters follow the current keyboard layout.",
-            {"keys": {"type": "string"}, "repeat": {"type": "integer"}}, ["keys"]),
-    "cursor_position": (t_cursor_position, "Current pointer position in screenshot pixels.", {}, []),
+            {"keys": {"type": "string"}, "repeat": {"type": "integer"}}, ["keys"], False, True),
+    "hotkey": (t_hotkey, "Press a named hotkey (copy, paste, select all, undo, find…) or a custom combo. "
+                         "Known names: " + ", ".join(sorted(HOTKEYS)) + ".",
+               {"name": {"type": "string"},
+                "keys": {"type": "string", "description": "Custom combo, e.g. 'cmd+shift+4'"},
+                "repeat": {"type": "integer"}}, [], False, True),
+    "cursor_position": (t_cursor_position, "Current pointer position in screenshot pixels.", {}, [], True, False),
     "open_application": (t_open_application, "Open or focus an app by name (e.g. 'Safari', 'Finder').",
-                         {"name": {"type": "string"}, "wait": {"type": "number"}}, ["name"]),
-    "open_url": (t_open_url, "Open an http(s) URL in the default browser.", {"url": {"type": "string"}}, ["url"]),
+                         {"name": {"type": "string"}, "wait": {"type": "number"}}, ["name"], False, True),
+    "open_url": (t_open_url, "Open an http(s) URL in the default browser.", {"url": {"type": "string"}}, ["url"], False, True),
     "find_elements": (t_find_elements, "List the buttons, fields, menus and texts of the window in use, as text. Filter by "
                                        "name or role. app: another application, or 'desktop' for the Dock. Faster than a screenshot.",
-                      {"name": _S, "role": _S, "app": _S}, []),
+                      {"name": _S, "role": _S, "app": _S}, [], True, False),
     "click_element": (t_click_element, "Click a button, menu, link, file or field by its visible name, e.g. {\"name\": \"Downloads\"}. "
                                        "First choice for every click: it finds the exact position itself. An item of a closed "
                                        "menu is chosen directly, also by its path: \"View > Sort By > Size\". Names are in the language of the interface. double=true opens files.",
-                      {"name": _S, "role": _S, "app": _S, "double": {"type": "boolean"}}, ["name"]),
+                      {"name": _S, "role": _S, "app": _S, "double": {"type": "boolean"}}, ["name"], False, True),
     "wait_for": (t_wait_for, "Wait until an element (name) or a window (window) appears, or disappears with gone=true. "
                              "timeout in seconds, 60 at most.",
-                 {"name": _S, "window": _S, "role": _S, "app": _S, "gone": {"type": "boolean"}, "timeout": {"type": "number"}}, []),
-    "list_windows": (t_list_windows, "List open windows; * marks the one in use.", {}, []),
+                 {"name": _S, "window": _S, "role": _S, "app": _S, "gone": {"type": "boolean"}, "timeout": {"type": "number"}}, [], True, True),
+    "list_windows": (t_list_windows, "List open windows; * marks the one in use.", {}, [], True, False),
     "window": (t_window, "Act on an open window, given by its title or application name: focus, close, minimize, maximize, "
                          "left or right (half of the screen), restore.",
-               {"window": _S, "action": {"type": "string", "enum": list(WINDOW_ACTIONS)}}, ["window"]),
-    "frontmost_app": (t_frontmost_app, "Name and bundle id of the frontmost application.", {}, []),
-    "list_apps": (t_list_apps, "Names of running apps with a Dock icon.", {}, []),
-    "wait": (t_wait, "Wait up to 10 seconds.", {"seconds": {"type": "number"}}, []),
-    "clipboard_read": (t_clipboard_read, "Read the clipboard text.", {}, []),
-    "clipboard_write": (t_clipboard_write, "Set the clipboard text.", {"text": {"type": "string"}}, ["text"]),
-    "check_permissions": (t_permissions, "Check Accessibility / Screen Recording permissions.", {}, []),
+               {"window": _S, "action": {"type": "string", "enum": list(WINDOW_ACTIONS)}}, ["window"], False, True),
+    "frontmost_app": (t_frontmost_app, "Name and bundle id of the frontmost application.", {}, [], True, False),
+    "list_apps": (t_list_apps, "Names of running apps with a Dock icon.", {}, [], True, False),
+    "wait": (t_wait, "Wait up to 10 seconds.", {"seconds": {"type": "number"}}, [], True, True),
+    "clipboard_read": (t_clipboard_read, "Read the clipboard text.", {}, [], True, False),
+    "clipboard_write": (t_clipboard_write, "Set the clipboard text.", {"text": {"type": "string"}}, ["text"], False, False),
+    "check_permissions": (t_permissions, "Check Accessibility / Screen Recording permissions.", {}, [], True, False),
     "batch": (t_batch, "Run several actions in ONE call, then return a screenshot (default). Each item is "
                        "{\"action\": <tool name>, ...its arguments}, e.g. [{\"action\":\"click\",\"x\":10,\"y\":20},"
                        "{\"action\":\"type_text\",\"text\":\"hi\"},{\"action\":\"key\",\"keys\":\"return\"}]. "
@@ -1593,16 +1696,28 @@ TOOLS = {
               {"actions": {"type": "array", "items": {"type": "object"}},
                "screenshot": {"type": "boolean", "description": "Screenshot at the end, default true"},
                "settle": {"type": "number"}, "pause": {"type": "number", "description": "Seconds between steps"}},
-              ["actions"]),
+              ["actions"], False, True),
 }
-for _n in ACTIONS:
-    TOOLS[_n][2].update(AFTER)
+
+
+def _tool_schema(name):
+    _f, _d, _p, _r, ro, after = TOOLS[name]
+    props = dict(_p)
+    if after:
+        props.update(AFTER)
+    return {
+        "name": name,
+        "description": _d,
+        "inputSchema": {"type": "object", "properties": props, "required": _r},
+        "annotations": {"readOnlyHint": ro, "destructiveHint": not ro},
+    }
 
 
 def _call(name, args):
-    res = TOOLS[name][0](args)
+    _f, _d, _p, _r, _ro, after = TOOLS[name]
+    res = _f(args)
     content = res if isinstance(res, list) else [{"type": "text", "text": str(res)}]
-    if name in ACTIONS and args.get("screenshot_after"):
+    if after and args.get("screenshot_after"):
         time.sleep(float(args.get("settle", SETTLE)))
         content += t_screenshot({})
     return content
@@ -1630,9 +1745,7 @@ def _handle(req):
     if method == "ping":
         return {}
     if method == "tools/list":
-        return {"tools": [{"name": n, "description": d,
-                           "inputSchema": {"type": "object", "properties": p, "required": r}}
-                          for n, (_, d, p, r) in TOOLS.items()]}
+        return {"tools": [_tool_schema(n) for n in TOOLS]}
     if method == "tools/call":
         params = req.get("params", {})
         name = params.get("name")

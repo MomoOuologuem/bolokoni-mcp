@@ -1,0 +1,189 @@
+"""Unit tests for bolokoni's pure logic: no desktop, no permissions needed.
+
+Covers normalization, element matching and geometry helpers shared by both
+platforms. Run with:  python3 tests/test_logic.py
+"""
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from bolokoni_mcp.util import norm, match_elements, best_rank_only, WEAK_ROLES, ROLE_KINDS
+from bolokoni_mcp.macos import _matches as macos_matches
+from bolokoni_mcp.macos import KINDS as MACOS_KINDS, HOTKEYS as MACOS_HOTKEYS
+
+
+class FakeElement:
+    """Minimal stand-in for bolokoni_mcp.macos.Element with role/name/box."""
+
+    def __init__(self, role, name, box=None):
+        self.role = role
+        self.name = name
+        self.box = box
+        self.enabled = True
+
+    def describe(self):
+        return f'{self.role} "{self.name}"'
+
+
+class TestNormalization(unittest.TestCase):
+    """_norm folds accents, case and whitespace (shared util.norm)."""
+
+    def test_plain(self):
+        self.assertEqual(norm("Save As…"), "save as")
+        self.assertEqual(norm("Downloads"), "downloads")
+
+    def test_accents(self):
+        self.assertEqual(norm("Enregistrer sous…"), "enregistrer sous")
+        self.assertEqual(norm("Éléments"), "elements")
+
+    def test_whitespace(self):
+        self.assertEqual(norm("  Hello   World  "), "hello world")
+
+    def test_empty(self):
+        self.assertEqual(norm(""), "")
+        self.assertEqual(norm(None), "")
+
+    def test_punctuation(self):
+        self.assertEqual(norm("File > Open"), "file > open")
+
+
+class TestElementMatching(unittest.TestCase):
+    """_matches ranks elements: exact name > starts-with > contains."""
+
+    def test_exact_name_wins(self):
+        items = [
+            FakeElement("button", "Quitter"),
+            FakeElement("button", "Fermer"),
+        ]
+        found = macos_matches(items, "quitter", "button")
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0][1].name, "Quitter")
+
+    def test_starts_with_also_matches(self):
+        """'Quitter l'app' starts with 'quitter', so it also matches at rank 1."""
+        items = [
+            FakeElement("button", "Quitter"),
+            FakeElement("button", "Quitter l'app"),
+        ]
+        found = macos_matches(items, "quitter", "button")
+        names = [e.name for _r, e in found]
+        self.assertEqual(names, ["Quitter", "Quitter l'app"])
+        self.assertEqual(found[0][0], 0)
+        self.assertEqual(found[1][0], 1)
+
+    def test_starts_with(self):
+        items = [
+            FakeElement("button", "Ouvrir"),
+            FakeElement("button", "Fermer"),
+        ]
+        found = macos_matches(items, "ouv", "button")
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0][1].name, "Ouvrir")
+
+    def test_contains(self):
+        items = [
+            FakeElement("button", "Enregistrer"),
+            FakeElement("button", "Exporter"),
+        ]
+        found = macos_matches(items, "regis", "button")
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0][1].name, "Enregistrer")
+
+    def test_role_filter(self):
+        items = [
+            FakeElement("button", "Quitter"),
+            FakeElement("menu item", "Quitter"),
+        ]
+        found = macos_matches(items, "quitter", "button")
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0][1].role, "button")
+
+    def test_empty_query_returns_all(self):
+        items = [
+            FakeElement("button", "A"),
+            FakeElement("button", "B"),
+        ]
+        found = macos_matches(items, "", "button")
+        self.assertEqual(len(found), 2)
+
+    def test_no_match(self):
+        items = [FakeElement("button", "Quitter")]
+        found = macos_matches(items, "zzz", "button")
+        self.assertEqual(found, [])
+
+
+class TestRoleKinds(unittest.TestCase):
+    """KINDS maps friendly role names to accessibility roles."""
+
+    def test_button_kinds(self):
+        self.assertEqual(MACOS_KINDS["push button"], "button")
+        self.assertEqual(MACOS_KINDS["check box"], "checkbox")
+
+
+class TestHotkeys(unittest.TestCase):
+    """HOTKEYS maps names to combos."""
+
+    def test_known_hotkeys(self):
+        self.assertEqual(MACOS_HOTKEYS["copy"], "cmd+c")
+        self.assertEqual(MACOS_HOTKEYS["paste"], "cmd+v")
+        self.assertEqual(MACOS_HOTKEYS["select all"], "cmd+a")
+
+    def test_all_have_combos(self):
+        for name, combo in MACOS_HOTKEYS.items():
+            self.assertIsInstance(name, str)
+            self.assertIsInstance(combo, str)
+            self.assertIn("+", combo)  # all are modifier combos
+
+
+class TestUtilNorm(unittest.TestCase):
+    """Shared norm() folding."""
+
+    def test_accents_and_case(self):
+        self.assertEqual(norm("Save As…"), "save as")
+        self.assertEqual(norm("Éléments"), "elements")
+
+    def test_trailing_dot_stripped(self):
+        self.assertEqual(norm("Enregistrer sous…"), "enregistrer sous")
+
+    def test_none_and_empty(self):
+        self.assertEqual(norm(None), "")
+        self.assertEqual(norm(""), "")
+
+
+class TestUtilMatchElements(unittest.TestCase):
+    """Shared match_elements() ranking."""
+
+    def test_exact_wins(self):
+        items = [
+            FakeElement("button", "Quitter"),
+            FakeElement("button", "Fermer"),
+        ]
+        found = match_elements(items, "quitter", "button")
+        self.assertEqual(found[0][1].name, "Quitter")
+
+    def test_role_filter(self):
+        items = [
+            FakeElement("button", "Quitter"),
+            FakeElement("menu item", "Quitter"),
+        ]
+        found = match_elements(items, "quitter", "button")
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0][1].role, "button")
+
+    def test_best_rank_only(self):
+        items = [
+            FakeElement("button", "Quitter"),
+            FakeElement("button", "Quitter l'app"),
+            FakeElement("button", "Fermer"),
+        ]
+        found, best = best_rank_only(items, "quitter", "button")
+        self.assertEqual(best, 0)
+        names = [e.name for _r, e in found]
+        self.assertIn("Quitter", names)
+        self.assertIn("Quitter l'app", names)
+
+
+if __name__ == "__main__":
+    unittest.main()

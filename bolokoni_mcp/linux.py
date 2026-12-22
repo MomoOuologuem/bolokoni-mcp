@@ -1989,6 +1989,34 @@ def t_key(a):
     return [text("Pressed." + focus_note())]
 
 
+HOTKEYS = {
+    "copy": "ctrl+c", "paste": "ctrl+v", "cut": "ctrl+x", "select all": "ctrl+a",
+    "undo": "ctrl+z", "redo": "ctrl+shift+z", "print": "ctrl+p", "save": "ctrl+s",
+    "new": "ctrl+n", "open": "ctrl+o", "close": "ctrl+w", "quit": "ctrl+q",
+    "switch app": "alt+tab", "switch window": "alt+`", "find": "ctrl+f",
+    "screenshot": "print",
+}
+
+
+def t_hotkey(a):
+    """Press a named hotkey (copy, paste, select all…) or a custom key combo."""
+    name = (a.get("name") or "").strip()
+    combo = (a.get("keys") or a.get("key") or "").strip()
+    if name:
+        key = HOTKEYS.get(norm(name))
+        if not key:
+            known = ", ".join(sorted(HOTKEYS))
+            raise ToolError(f"unknown hotkey {name!r}. Known: {known}")
+        combo = key
+    elif combo:
+        pass
+    else:
+        raise ToolError("give 'name' (e.g. 'copy') or 'keys' (e.g. 'ctrl+c')")
+    a["keys"] = combo
+    a["repeat"] = a.get("repeat", 1)
+    return t_key(a)
+
+
 def t_wait(a):
     time.sleep(max(0, min(30, float(a.get("seconds") or a.get("duration") or 1))))
     return [text("Done.")]
@@ -2135,6 +2163,8 @@ TOOLS = {
     "type_text": (t_type, "Type text in the focused field. End it with a line break to press Enter. Characters missing from the keyboard layout are pasted, which replaces the clipboard; set in_terminal when a terminal has the focus.",
                   {"text": S, "in_terminal": B}, ["text"], False, True),
     "key": (t_key, "Press a key or combination: Return, ctrl+c, alt+Tab, super. The super key opens " + ("the application menu." if KDE else "the GNOME overview."), {"keys": S, "key": {"type": "string", "description": "Same as keys."}, "repeat": I}, [], False, True),
+    "hotkey": (t_hotkey, "Press a named hotkey (copy, paste, select all, undo, find…) or a custom combo. Known names: " + ", ".join(sorted(HOTKEYS)) + ".",
+               {"name": S, "keys": S, "repeat": I}, [], False, True),
     "wait": (t_wait, "Wait up to 30 seconds.", {"seconds": N, "duration": {**N, "description": "Same as seconds."}}, [], True, True),
     "run_command": (t_run, "Run a bash command on the user's computer, for any request about its files, system or programs. If the user asked to open a terminal or type in one, use open_application and type_text instead. Runs as the logged-in user and return its output. No terminal input, so sudo asking for a password fails. timeout in seconds (default 60, max 600).",
                     {"command": S, "cwd": S, "timeout": N}, ["command"], False, False),
