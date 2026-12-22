@@ -11,13 +11,15 @@ Run it with the system Python (/usr/bin/python3)."""
 def main():
     if sys.platform == "darwin":
         from .macos import main as run
+    elif sys.platform == "win32":
+        from .windows import main as run
     elif sys.platform.startswith("linux"):
         try:
             from .linux import main as run
         except (ImportError, ValueError) as e:  # ValueError: a GObject library is missing
             sys.exit(LINUX_HELP.format(error=e))
     else:
-        sys.exit("Bolokoni runs on macOS and Linux (GNOME or KDE Plasma, on Wayland).")
+        sys.exit("Bolokoni runs on macOS, Linux (GNOME or KDE Plasma, on Wayland) and Windows.")
     run()
 
 

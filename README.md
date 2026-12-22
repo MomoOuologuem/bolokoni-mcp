@@ -9,23 +9,26 @@
 
 ## What it can do
 
-| | macOS | GNOME | KDE Plasma |
-|---|---|---|---|
-| Screenshot, zoom | yes | yes | yes |
-| Highlight clickable elements on screenshot | yes | no | no |
-| Click, drag, scroll, type, shortcuts | yes | yes | yes |
-| Named hotkeys (copy, paste, select all…) | yes | yes | yes |
-| Open applications and web addresses, clipboard | yes | yes | yes |
-| Run shell commands | no | yes | yes |
-| Several actions in one call (`batch`) | yes | yes | yes |
-| Click a button, menu or file **by its name** | yes | yes | yes |
-| Choose an item of a closed menu (`View > Sort By > Size`) | yes | no | yes |
-| List, focus, minimize, maximize, close windows | yes | yes | yes |
-| Put a window on the left or right half of the screen | yes | no | yes |
-| Wait for a window or text to appear | yes | yes | yes |
-| MCP tool annotations (`readOnlyHint`, `destructiveHint`) | yes | yes | yes |
+| | macOS | GNOME | KDE Plasma | Windows |
+|---|---|---|---|---|
+| Screenshot | yes | yes | yes | yes (BMP, 1st iteration) |
+| Zoom | yes | yes | yes | no |
+| Highlight clickable elements on screenshot | yes | no | no | no |
+| Click, drag, scroll, type, shortcuts | yes | yes | yes | yes (1st iteration) |
+| Named hotkeys (copy, paste, select all…) | yes | yes | yes | no |
+| Open applications and web addresses, clipboard | yes | yes | yes | yes (1st iteration) |
+| Run shell commands | no | yes | yes | yes (via `cmd /c start`) |
+| Several actions in one call (`batch`) | yes | yes | yes | no |
+| Click a button, menu or file **by its name** | yes | yes | yes | no |
+| Choose an item of a closed menu (`View > Sort By > Size`) | yes | no | yes | no |
+| List, focus, minimize, maximize, close windows | yes | yes | yes | list only (1st iteration) |
+| Put a window on the left or right half of the screen | yes | no | yes | no |
+| Wait for a window or text to appear | yes | yes | yes | no |
+| MCP tool annotations (`readOnlyHint`, `destructiveHint`) | yes | yes | yes | yes |
 
 On Linux the pointer glides to its target, so you can follow what is happening.
+
+> **Windows:** the Windows backend (`win32`) is a **first iteration**, written from a Mac and **not yet tested on Windows**. It covers screenshot (BMP), click, move, drag, scroll, type, key, open_application, open_url, list_windows, frontmost_app, clipboard and wait. Tools like `find_elements`, `click_element`, `zoom`, `hotkey`, `batch` and window actions are not yet ported. Test it and report errors so they can be fixed.
 
 ## Install
 
@@ -52,6 +55,10 @@ Use the system Python (`/usr/bin/python3`), which sees these packages.
 - **GNOME** shows its screen sharing indicator while Bolokoni is in use.
 - **KDE Plasma** asks for your permission the first time, in a "Remote Control" window. Only you can answer it. Leave "Allow restoring on future sessions" ticked if you do not want to be asked each time. Bolokoni also turns on accessibility support for the session, because Plasma applications do not describe their buttons without it.
 
+### Windows
+
+Nothing else to install: it needs only Python 3.9 or later. No special system permissions are required (Windows UI Automation is available by default), but Bolokoni will control your mouse, keyboard and windows — keep your MCP client's approval prompts on.
+
 ## Connect it to Claude Desktop
 
 Add this to `claude_desktop_config.json` (**Settings > Developer > Edit Config**), then restart Claude Desktop:
@@ -62,6 +69,19 @@ Add this to `claude_desktop_config.json` (**Settings > Developer > Edit Config**
     "bolokoni": {
       "command": "/usr/bin/python3",
       "args": ["/path/to/bolokoni-mcp/bolokoni.py"]
+    }
+  }
+}
+```
+
+On Windows, use `python` instead of `/usr/bin/python3` and a Windows path:
+
+```json
+{
+  "mcpServers": {
+    "bolokoni": {
+      "command": "python",
+      "args": ["C:\\path\\to\\bolokoni-mcp\\bolokoni.py"]
     }
   }
 }
