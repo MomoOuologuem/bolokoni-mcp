@@ -126,7 +126,9 @@ Optional environment variables:
 
 **`clipboard_read`** / **`clipboard_write`** — Read or set the clipboard text.
 
-**`check_permissions`** / **`status`** — Check Accessibility / Screen Recording permissions (macOS) or session state (Linux).
+**`check_permissions`** — Check Accessibility / Screen Recording permissions (macOS).
+
+**`status`** — Session state: platform, permissions, lock state, screen size, server version (macOS and Linux).
 
 **`batch`** — Run several actions in ONE call, then return a screenshot (default). Each item is `{"action": <tool name>, …its arguments}`. Stops at the first failing step.
 

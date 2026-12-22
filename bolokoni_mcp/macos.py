@@ -334,7 +334,8 @@ def _draw_highlights(img, sx, sy):
 
     app = _front()
     if not app or _is_host(app):
-        raise RuntimeError("no foreground application to highlight")
+        raise RuntimeError("highlight skipped: the foreground application is the assistant itself "
+                           "or a system dialog. Bring another app forward (open_application / window focus) and retry.")
     app, roots, _menu = _roots("")
     elements = _elements(roots, seconds=1.5)
 
@@ -706,6 +707,18 @@ def t_clipboard_write(args):
 
 def t_permissions(args):
     return json.dumps({
+        "accessibility": bool(AXIsProcessTrusted()),
+        "screen_recording": bool(CGPreflightScreenCaptureAccess()),
+        "screen_locked": _screen_locked(),
+        "screen_points": screen_points(),
+        "version": SERVER_VERSION,
+    })
+
+
+def t_status(args):
+    """Session state: permissions, lock state, screen size, server version."""
+    return json.dumps({
+        "platform": "darwin",
         "accessibility": bool(AXIsProcessTrusted()),
         "screen_recording": bool(CGPreflightScreenCaptureAccess()),
         "screen_locked": _screen_locked(),
@@ -1689,6 +1702,7 @@ TOOLS = {
     "clipboard_read": (t_clipboard_read, "Read the clipboard text.", {}, [], True, False),
     "clipboard_write": (t_clipboard_write, "Set the clipboard text.", {"text": {"type": "string"}}, ["text"], False, False),
     "check_permissions": (t_permissions, "Check Accessibility / Screen Recording permissions.", {}, [], True, False),
+    "status": (t_status, "Session state: platform, permissions, lock state, screen size, server version.", {}, [], True, False),
     "batch": (t_batch, "Run several actions in ONE call, then return a screenshot (default). Each item is "
                        "{\"action\": <tool name>, ...its arguments}, e.g. [{\"action\":\"click\",\"x\":10,\"y\":20},"
                        "{\"action\":\"type_text\",\"text\":\"hi\"},{\"action\":\"key\",\"keys\":\"return\"}]. "
