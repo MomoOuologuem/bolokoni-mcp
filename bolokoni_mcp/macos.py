@@ -42,6 +42,7 @@ SETTLE = float(os.environ.get("BOLOKONI_SETTLE", "0.3"))
 
 from . import __version__ as SERVER_VERSION  # noqa: E402
 from .util import norm, match_elements  # noqa: E402
+from .workflow import SequenceEngine  # noqa: E402
 
 # ------------------------------------------------------------ frameworks ----
 def _fw(name):
@@ -321,6 +322,21 @@ def t_screenshot(args):
     if highlight:
         base += "\nHighlighted clickable elements:\n" + lines
     return _img_content(jpeg, base)
+
+
+def t_inspect(args):
+    """Take a screenshot AND list the clickable elements of the foreground
+    application in one call.  Gives you both the image and the text description
+    of what can be clicked, so you can decide the next action without a
+    separate round trip."""
+    max_w = int(args.get("max_width") or MAX_WIDTH)
+    quality = float(args.get("quality") or JPEG_QUALITY)
+    img = t_screenshot({"max_width": max_w, "quality": quality, "highlight": True})
+    try:
+        elems = _call("find_elements", {"name": "", "role": "", "app": ""})
+    except Exception:  # noqa: BLE001
+        elems = [{"type": "text", "text": "(could not read the accessibility tree)"}]
+    return img + elems
 
 
 def _draw_highlights(img, sx, sy):
@@ -1608,6 +1624,48 @@ def t_wait_for(args):
         time.sleep(0.3)
 
 
+# --------------------------------------------------------------- sequence ---
+def t_run_sequence(args):
+    """Execute a sequence of desktop actions with intelligence between steps.
+
+    Each step: {
+        "action": <tool name>,                    # required
+        "args": {…},                              # tool arguments
+        "wait_for": {"name":…, "role":…, "app":…, "timeout": sec},
+        "if_element": {"name":…, "role":…, "app":…, "timeout": sec},
+        "repeat": N,                              # repeat this step N times
+        "pause": sec,                             # wait after the step
+        "screenshot_after": true,                 # screenshot after the step
+        "on_error": "stop" | "continue",          # default: stop
+    }
+    The engine waits for an element before clicking it, skips steps whose
+    target element is absent, and can repeat actions.  Use it for chains like
+    "open app → click button → type text → press Return → screenshot".
+    """
+    sequence = args.get("sequence")
+    if not isinstance(sequence, list) or not sequence:
+        raise ValueError("'sequence' must be a non-empty list of steps")
+    if len(sequence) > 50:
+        raise ValueError("at most 50 steps per sequence")
+
+    def executor(name, tool_args):
+        # _call raises on error and returns the content list directly.
+        return _call(name, tool_args)
+
+    eng = SequenceEngine(executor)
+    results = eng.run(sequence)
+    out = []
+    for r in results:
+        if r.skipped:
+            out.append({"type": "text", "text": f"{r.index}. [skipped] {r.action}"})
+        elif r.ok:
+            out.append({"type": "text", "text": f"{r.index}. [ok] {r.action}"})
+        else:
+            out.append({"type": "text", "text": f"{r.index}. [fail] {r.action}: {r.error}"})
+    out.append({"type": "text", "text": eng.summary()})
+    return out
+
+
 # --------------------------------------------------------------- batch ----
 def t_batch(args):
     out, done = [], 0
@@ -1652,6 +1710,11 @@ TOOLS = {
                    {"max_width": {"type": "integer", "description": f"Max width, default {MAX_WIDTH}"},
                     "quality": {"type": "number", "description": f"JPEG quality 0-1, default {JPEG_QUALITY}"},
                     "highlight": {"type": "boolean", "description": "Draw boxes around clickable elements"}}, [], False, False),
+    "inspect": (t_inspect, "Screenshot plus the list of clickable elements of the foreground application "
+                           "in a single call: image + text description of what can be clicked. "
+                           "Use it to see the screen and decide the next action without a round trip.",
+                {"max_width": {"type": "integer", "description": f"Max width, default {MAX_WIDTH}"},
+                 "quality": {"type": "number", "description": f"JPEG quality 0-1, default {JPEG_QUALITY}"}}, [], True, False),
     "zoom": (t_zoom, "Full-resolution view of a region [x0,y0,x1,y1] of the last screenshot, to read small text.",
              {"region": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4},
               "max_width": {"type": "integer"}}, ["region"], False, False),
@@ -1711,6 +1774,13 @@ TOOLS = {
                "screenshot": {"type": "boolean", "description": "Screenshot at the end, default true"},
                "settle": {"type": "number"}, "pause": {"type": "number", "description": "Seconds between steps"}},
               ["actions"], False, True),
+    "run_sequence": (t_run_sequence, "Execute a sequence of desktop actions with intelligence between steps: "
+                                     "wait for elements before acting, skip missing ones, repeat, pause, "
+                                     "and screenshot after each step. Each step is "
+                                     "{\"action\": <tool>, \"args\": {...}, \"wait_for\": {...}, "
+                                     "\"if_element\": {...}, \"repeat\": N, \"pause\": sec, "
+                                     "\"screenshot_after\": bool, \"on_error\": \"stop\"|\"continue\"}.",
+                     {"sequence": {"type": "array", "items": {"type": "object"}}}, ["sequence"], False, True),
 }
 
 

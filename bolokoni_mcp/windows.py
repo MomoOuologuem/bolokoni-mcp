@@ -23,6 +23,7 @@ import sys
 import time
 
 from . import __version__ as SERVER_VERSION
+from .workflow import SequenceEngine  # noqa: E402
 
 user32 = ctypes.windll.user32
 gdi32 = ctypes.windll.gdi32
@@ -232,6 +233,14 @@ def t_screenshot(args):
         {"type": "text", "text": f"Screenshot {w}x{h} px (BMP). Coordinates are pixels of this screenshot. "
                                 "Note: the Windows backend is a first iteration, not yet tested."},
     ]
+
+
+def t_inspect(args):
+    """Screenshot of the primary screen (BMP).  Element listing (find_elements)
+    is not yet ported to the Windows backend, so this returns the image only."""
+    max_w = int(args.get("max_width") or 1280)
+    quality = int(args.get("quality") or 70)
+    return t_screenshot({"max_width": max_w, "quality": quality})
 
 
 # ---------------------------------------------------------------- input -----
@@ -516,6 +525,44 @@ def t_status(args):
     })
 
 
+def t_run_sequence(args):
+    """Execute a sequence of desktop actions with intelligence between steps.
+
+    Each step: {
+        "action": <tool name>,                    # required
+        "args": {…},                              # tool arguments
+        "wait_for": {"name":…, "role":…, "app":…, "timeout": sec},
+        "if_element": {"name":…, "role":…, "app":…, "timeout": sec},
+        "repeat": N,                              # repeat this step N times
+        "pause": sec,                             # wait after the step
+        "screenshot_after": true,                 # screenshot after the step
+        "on_error": "stop" | "continue",          # default: stop
+    }
+    """
+    sequence = args.get("sequence")
+    if not isinstance(sequence, list) or not sequence:
+        raise ValueError("'sequence' must be a non-empty list of steps")
+    if len(sequence) > 50:
+        raise ValueError("50 steps at most.")
+
+    def executor(name, tool_args):
+        # _call raises on error and returns the content list directly.
+        return _call(name, tool_args)
+
+    eng = SequenceEngine(executor)
+    results = eng.run(sequence)
+    out = []
+    for r in results:
+        if r.skipped:
+            out.append({"type": "text", "text": f"{r.index}. [skipped] {r.action}"})
+        elif r.ok:
+            out.append({"type": "text", "text": f"{r.index}. [ok] {r.action}"})
+        else:
+            out.append({"type": "text", "text": f"{r.index}. [fail] {r.action}: {r.error}"})
+    out.append({"type": "text", "text": eng.summary()})
+    return out
+
+
 # --------------------------------------------------------------- tools -----
 _S = {"type": "string"}
 N = {"type": "number"}
@@ -533,6 +580,8 @@ NOT_YET = "not yet implemented on the Windows backend."
 TOOLS = {
     "screenshot": (t_screenshot, "Capture the primary screen as a BMP image (base64). Windows backend: first iteration.",
                    {}, [], True, False),
+    "inspect": (t_inspect, "Screenshot of the primary screen (BMP). Element listing (find_elements) is not yet ported to Windows.",
+                {}, [], True, False),
     "click": (t_click, "Click at (x,y) screen pixels.",
               {"x": N, "y": N, "button": {"type": "string", "enum": ["left", "right", "middle"]},
                "clicks": I, "modifiers": MODS}, ["x", "y"], False, True),
@@ -566,6 +615,13 @@ TOOLS = {
     "check_permissions": (t_status, "Check session state (Windows reports permissions as available).", {}, [], True, False),
     "status": (t_status, "Session state: platform, screen size, server version.", {}, [], True, False),
     "batch": (lambda a: "batch: " + NOT_YET, {}, [], False, True),
+    "run_sequence": (t_run_sequence, "Execute a sequence of desktop actions with intelligence between steps: "
+                                     "wait for elements before acting, skip missing ones, repeat, pause, "
+                                     "and screenshot after each step. Each step is "
+                                     "{\"action\": <tool>, \"args\": {...}, \"wait_for\": {...}, "
+                                     "\"if_element\": {...}, \"repeat\": N, \"pause\": sec, "
+                                     "\"screenshot_after\": bool, \"on_error\": \"stop\"|\"continue\"}.",
+                     {"sequence": {"type": "array", "items": {"type": "object"}}}, ["sequence"], False, True),
 }
 
 

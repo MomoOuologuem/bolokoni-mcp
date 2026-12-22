@@ -50,6 +50,7 @@ except ImportError:  # isolated mode hides packages installed for this user only
         np = None
 
 from . import __version__  # noqa: E402
+from .workflow import SequenceEngine  # noqa: E402
 
 MAX_WIDTH = int(os.environ.get("BOLOKONI_MAX_WIDTH", "1280"))
 QUALITY = int(os.environ.get("BOLOKONI_JPEG_QUALITY", "70"))
@@ -1856,6 +1857,20 @@ def t_screenshot(a):
     return [jpeg(img), text(f"{img.width}x{img.height}. Use these pixels as coordinates, but to click something that has a visible name use click_element, which is exact.")]
 
 
+def t_inspect(a):
+    """Screenshot plus the list of clickable elements of the foreground
+    application in a single call: image + text description of what can be
+    clicked, so you can decide the next action without a round trip."""
+    max_w = int(a.get("max_width") or MAX_WIDTH)
+    quality = int(a.get("quality") or QUALITY)
+    img = t_screenshot({"max_width": max_w, "quality": quality})
+    try:
+        elems = t_find({"app": "", "name": "", "role": ""})
+    except Exception:  # noqa: BLE001
+        elems = [text("(could not read the accessibility tree)")]
+    return img + elems
+
+
 def t_zoom(a):
     d, r = desk(), a["region"]
     if len(r) != 4 or r[2] <= r[0] or r[3] <= r[1]:
@@ -2126,6 +2141,46 @@ def t_status(a):
                              "monitor": d.connector(), "user": os.environ.get("USER") or str(_uid)}))]
 
 
+def t_run_sequence(a):
+    """Execute a sequence of desktop actions with intelligence between steps.
+
+    Each step: {
+        "action": <tool name>,                    # required
+        "args": {…},                              # tool arguments
+        "wait_for": {"name":…, "role":…, "app":…, "timeout": sec},
+        "if_element": {"name":…, "role":…, "app":…, "timeout": sec},
+        "repeat": N,                              # repeat this step N times
+        "pause": sec,                             # wait after the step
+        "screenshot_after": true,                 # screenshot after the step
+        "on_error": "stop" | "continue",          # default: stop
+    }
+    """
+    sequence = a.get("sequence")
+    if not isinstance(sequence, list) or not sequence:
+        raise ToolError("'sequence' must be a non-empty list of steps")
+    if len(sequence) > 50:
+        raise ToolError("50 steps at most.")
+
+    def executor(name, tool_args):
+        res = call_tool(name, tool_args)
+        if res.get("isError"):
+            raise RuntimeError(res["content"][0]["text"] if res.get("content") else "unknown error")
+        return res.get("content", [])
+
+    eng = SequenceEngine(executor)
+    results = eng.run(sequence)
+    out = []
+    for r in results:
+        if r.skipped:
+            out.append(text(f"{r.index}. [skipped] {r.action}"))
+        elif r.ok:
+            out.append(text(f"{r.index}. [ok] {r.action}"))
+        else:
+            out.append(text(f"{r.index}. [fail] {r.action}: {r.error}"))
+    out.append(text(eng.summary()))
+    return out
+
+
 def t_batch(a):
     acts = a["actions"]
     if len(acts) > 50:
@@ -2154,6 +2209,9 @@ AFTER = {"screenshot_after": {"type": ["boolean", "string"], "description": "Als
 # name: (function, description, properties, required, read_only, accepts screenshot_after)
 TOOLS = {
     "screenshot": (t_screenshot, "See the screen of the user's computer. Use it whenever a request is about what is on screen or in an application. Take one before clicking: coordinates are its pixels.", {}, [], True, False),
+    "inspect": (t_inspect, "Screenshot plus the list of clickable elements of the foreground application "
+                           "in a single call: image + text description of what can be clicked. "
+                           "Use it to see the screen and decide the next action without a round trip.", {}, [], True, False),
     "zoom": (t_zoom, "Full-resolution view of a region [x0,y0,x1,y1], to read small text.", {"region": {"type": "array", "items": N}}, ["region"], True, False),
     "click": (t_click, "Click at x,y, only for things without a visible name; otherwise use click_element, which is exact. button: left, right or middle; clicks: 1 to 3; modifiers: ctrl, shift, alt, super.",
               {**XY, "button": S, "clicks": I, "modifiers": {"type": "array", "items": S}}, ["x", "y"], False, True),
@@ -2186,6 +2244,13 @@ TOOLS = {
     "status": (t_status, "Check the desktop session: lock state, monitor, user.", {}, [], True, False),
     "batch": (t_batch, "Run several desktop actions in order, then take a screenshot. Each action is {tool, arguments}. run_command is not allowed here.",
               {"actions": {"type": "array", "items": {"type": "object", "properties": {"tool": S, "arguments": {"type": "object"}}, "required": ["tool"]}}}, ["actions"], False, True),
+    "run_sequence": (t_run_sequence, "Execute a sequence of desktop actions with intelligence between steps: "
+                                     "wait for elements before acting, skip missing ones, repeat, pause, "
+                                     "and screenshot after each step. Each step is "
+                                     "{\"action\": <tool>, \"args\": {...}, \"wait_for\": {...}, "
+                                     "\"if_element\": {...}, \"repeat\": N, \"pause\": sec, "
+                                     "\"screenshot_after\": bool, \"on_error\": \"stop\"|\"continue\"}.",
+                     {"sequence": {"type": "array", "items": {"type": "object"}}}, ["sequence"], False, True),
 }
 
 INSTRUCTIONS = (
