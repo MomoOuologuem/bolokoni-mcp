@@ -2,41 +2,40 @@
 
 *Bolokɔni* means "finger" in Bambara: it points, clicks and types for your AI assistant.
 
-`bolokoni-mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server that lets an assistant such as Claude use your own desktop on **macOS**, **GNOME** and **KDE Plasma** (Wayland). It runs locally and talks to the assistant over standard input and output. It opens no network port.
+`bolokoni-mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server that lets an assistant such as Claude use your own desktop on **macOS**, **Windows**, **GNOME** and **KDE Plasma** (Wayland). It runs locally and talks to the assistant over standard input and output. It opens no network port.
 
 > [!WARNING]
 > This gives an AI control of your mouse and keyboard, and lets it see your screen. On Linux it can also run shell commands as your user. An assistant can make mistakes, or be misled by text it reads on a page or in a file. Keep your client's approval prompts on, close what you do not want seen, and prefer a virtual machine to try it. Read [SECURITY.md](SECURITY.md) first.
 
 ## What it can do
 
-| | macOS | GNOME | KDE Plasma | Windows |
+| | macOS | Windows | GNOME | KDE Plasma |
 |---|---|---|---|---|
-| Screenshot | yes | yes | yes | yes (BMP, 1st iteration) |
-| Zoom | yes | yes | yes | no |
-| Highlight clickable elements on screenshot | yes | no | no | no |
-| Click, drag, scroll, type, shortcuts | yes | yes | yes | yes (1st iteration) |
-| Named hotkeys (copy, paste, select all…) | yes | yes | yes | no |
-| Open applications and web addresses, clipboard | yes | yes | yes | yes (1st iteration) |
-| Run shell commands | no | yes | yes | yes (via `cmd /c start`) |
-| Several actions in one call (`batch`) | yes | yes | yes | no |
-| Click a button, menu or file **by its name** | yes | yes | yes | no |
-| Choose an item of a closed menu (`View > Sort By > Size`) | yes | no | yes | no |
-| List, focus, minimize, maximize, close windows | yes | yes | yes | list only (1st iteration) |
-| Put a window on the left or right half of the screen | yes | no | yes | no |
-| Wait for a window or text to appear | yes | yes | yes | no |
-| Breathing green border while Bolokoni uses the screen | yes | no | no | no |
-| **Esc** stops the assistant, even in the middle of an action | yes | no | no | no |
-| Several agents at once (turns, messages, shared tasks) | yes | yes | yes | yes (not yet tested) |
-| A named, coloured cursor on screen for each agent | yes | no | no | no |
+| Screenshot | yes | yes | yes | yes |
+| Zoom, and exact clicks in the enlarged image | yes | yes | yes | yes |
+| Highlight clickable elements on screenshot | yes | yes | no | no |
+| Click, drag, scroll, type, shortcuts | yes | yes | yes | yes |
+| Named hotkeys (copy, paste, select all…) | yes | yes | yes | yes |
+| Open applications and web addresses, clipboard | yes | yes | yes | yes |
+| Run shell commands | no | no | yes | yes |
+| Several actions in one call (`batch`) | yes | yes | yes | yes |
+| Click a button, menu or file **by its name** | yes | yes | yes | yes |
+| Choose an item of a closed menu (`View > Sort By > Size`) | yes | yes | no | yes |
+| List, focus, minimize, maximize, close windows | yes | yes | yes | yes |
+| Put a window on the left or right half of the screen | yes | yes | yes | yes |
+| Wait for a window or text to appear | yes | yes | yes | yes |
+| Work in a window that stays [in the background](#in-the-background) | yes | no | no | no |
+| Breathing green border while Bolokoni uses the screen | yes | yes | yes | yes |
+| **Esc** stops the assistant, even in the middle of an action | yes | yes | no | no |
+| Several agents at once (turns, messages, shared tasks) | yes | yes | yes | yes |
+| A named, coloured cursor on screen for each agent | yes | yes | yes | yes |
 | MCP tool annotations (`readOnlyHint`, `destructiveHint`) | yes | yes | yes | yes |
 
-On macOS a green border breathes around the main screen, with the title "Bolokɔni is using your computer", from the first call until 20 seconds after the last one. It lets clicks through and is left out of the assistant's screenshots. If **Reduce motion** is on in the macOS settings, it stays still.
+A green border breathes around the main screen, with the title "Bolokɔni is using your computer", from the first call until 20 seconds after the last one. It lets clicks through and is left out of the assistant's screenshots; on GNOME it goes away for an instant while an image is taken. If animations are turned off in the settings of the system (**Reduce motion** on macOS, **Animation effects** on Windows), it stays still.
 
-**Press Esc to stop** (macOS), while the green border is shown. The action under way is cut short, held keys and buttons are released, and every Bolokoni server refuses to do anything more. To go on, tell the assistant in the chat; each client has to be told separately. An Esc pressed by an agent does not count. Your Esc also reaches the application in front, as usual. It does not work while a password field has the focus, because macOS hides the keyboard then, nor with the border turned off. The title only mentions Esc if macOS allows Bolokoni to see it (the Accessibility permission above is normally enough).
+**Press Esc to stop** (macOS and Windows), while the green border is shown. The action under way is cut short, held keys and buttons are released, and every Bolokoni server refuses to do anything more. To go on, tell the assistant in the chat; each client has to be told separately. An Esc pressed by an agent does not count. Your Esc also reaches the application in front, as usual. It does not work with the border turned off, nor where the system hides the keyboard: while a password field has the focus on macOS, or a window started as administrator on Windows. On macOS the title only mentions Esc if Bolokoni is allowed to see it (the Accessibility permission below is normally enough).
 
-On Linux the pointer glides to its target, so you can follow what is happening.
-
-> **Windows:** the Windows backend (`win32`) is a **first iteration**, written from a Mac and **not yet tested on Windows**. It covers screenshot (BMP), click, move, drag, scroll, type, key, open_application, open_url, list_windows, frontmost_app, clipboard and wait. Tools like `find_elements`, `click_element`, `zoom`, `hotkey`, `batch` and window actions are not yet ported. Test it and report errors so they can be fixed.
+The pointer glides to its target, so you can follow what is happening. If you touch the mouse meanwhile, the click still lands where it was meant to.
 
 ## Install
 
@@ -55,17 +54,21 @@ Nothing else to install: it needs only Python 3.9 or later. Then open **System S
 On Debian, Ubuntu or Kali:
 
 ```bash
-sudo apt install python3-gi python3-pil python3-numpy gir1.2-atspi-2.0 gir1.2-gtk-3.0 gir1.2-gst-plugins-base-1.0 gstreamer1.0-pipewire gstreamer1.0-plugins-base
+sudo apt install python3-gi python3-gi-cairo python3-pil python3-numpy gir1.2-atspi-2.0 gir1.2-gtk-3.0 gir1.2-gst-plugins-base-1.0 gstreamer1.0-pipewire gstreamer1.0-plugins-base
 ```
 
-Use the system Python (`/usr/bin/python3`), which sees these packages.
+Use the system Python (`/usr/bin/python3`), which sees these packages. `python3-gi-cairo` is only for the border and the cursors.
 
 - **GNOME** shows its screen sharing indicator while Bolokoni is in use.
-- **KDE Plasma** asks for your permission the first time, in a "Remote Control" window. Only you can answer it. Leave "Allow restoring on future sessions" ticked if you do not want to be asked each time. Bolokoni also turns on accessibility support for the session, because Plasma applications do not describe their buttons without it.
+- **KDE Plasma** asks for your permission the first time, in a "Remote Control" window. Only you can answer it. Leave "Allow restoring on future sessions" ticked if you do not want to be asked each time.
+
+On both, Bolokoni turns on the accessibility support of the session while it runs, because many applications do not describe their buttons without it.
 
 ### Windows
 
-Nothing else to install: it needs only Python 3.9 or later. No special system permissions are required (Windows UI Automation is available by default), but Bolokoni will control your mouse, keyboard and windows — keep your MCP client's approval prompts on.
+Nothing else to install: it needs only Python 3.9 or later, and Windows asks for no permission. The border, the cursors and Esc need Windows 10 version 2004 or later.
+
+Windows does not let Bolokoni act on a window that was started as administrator, unless the assistant was started as administrator too. Bolokoni says so when it happens.
 
 ## Connect it to Claude Desktop
 
@@ -104,25 +107,27 @@ Optional environment variables:
 | Variable | Default | Meaning |
 |---|---|---|
 | `BOLOKONI_MAX_WIDTH` | `1280` | Largest width of screenshots, in pixels |
-| `BOLOKONI_JPEG_QUALITY` | `0.6` (macOS), `70` (Linux) | Quality of screenshots: 0 to 1 on macOS, 1 to 100 on Linux |
-| `BOLOKONI_SETTLE` | `0.3` (macOS), `0.4` (Linux) | Seconds to wait before the screenshot that follows an action |
-| `BOLOKONI_GLIDE` | `0.6` (Linux), `0.35` (macOS) | Longest pointer movement, in seconds; `0` jumps |
+| `BOLOKONI_JPEG_QUALITY` | `0.6` (macOS), `0.7` (Windows), `70` (Linux) | Quality of screenshots: 0 to 1 on macOS and Windows, 1 to 100 on Linux |
+| `BOLOKONI_SETTLE` | `0.3`, `0.4` (Linux) | Seconds to wait before the screenshot that follows an action |
+| `BOLOKONI_GLIDE` | `0.35`, `0.6` (Linux) | Longest pointer movement, in seconds; `0` jumps |
 | `BOLOKONI_IDLE_CLOSE` | `120` | Linux: seconds without use before screen sharing stops |
+| `BOLOKONI_ACCESSIBILITY` | `on` | Linux: `off` leaves the accessibility support of the session as it is |
+| `BOLOKONI_CONSENT_WAIT` | `50` | KDE Plasma: seconds to wait for your answer in the "Remote Control" window |
 | `BOLOKONI_LANG` | language of the system | `fr`, `bm`, `nqo` or `en`, see [Languages](#languages) |
 | `BOLOKONI_AGENT` | client name and process number | Name of the agent using this server |
-| `BOLOKONI_BORDER` | `on` | macOS: green border while Bolokoni uses the screen; `off` hides it, and Esc no longer stops Bolokoni |
-| `BOLOKONI_OVERLAY` | `on` | macOS: agent cursors on the screen. `on` shows them always, `several` from two agents on, `off` draws nothing at all, border included |
-| `BOLOKONI_OVERLAY_RECORD` | unset | macOS: `1` lets screenshots and screen recordings show the border and the agent cursors (to film a demo) |
+| `BOLOKONI_BORDER` | `on` | Green border while Bolokoni uses the screen; `off` hides it, and Esc no longer stops Bolokoni |
+| `BOLOKONI_OVERLAY` | `on` | Agent cursors on the screen. `on` shows them always, `several` from two agents on, `off` draws nothing at all, border included |
+| `BOLOKONI_OVERLAY_RECORD` | unset | `1` lets screen recordings show the border and the agent cursors (to film a demo). On GNOME they always do |
 | `BOLOKONI_STATE_DIR` | see [Several agents](#several-agents) | Folder that the agents share |
 | `BOLOKONI_ALLOW_SELF` | unset | Allow Bolokoni to operate the application that runs the assistant (development only; removes the safeguard that keeps it from typing in the Claude window). |
 
 ## Tools
 
-**`screenshot`** — Capture the main screen (JPEG). Coordinates in later calls refer to its pixels. The cursor is drawn as a red dot. `highlight=true` draws red boxes around the clickable elements of the foreground application (Accessibility needed).
+**`screenshot`** — Capture the main screen (JPEG). Coordinates in later calls refer to its pixels. On macOS and Windows the pointer is drawn as a red dot. `highlight=true` draws red boxes around the clickable elements of the window in front (macOS and Windows).
 
-**`zoom`** — Full-resolution view of a region `[x0,y0,x1,y1]` of the last screenshot, to read small text.
+**`zoom`** — Enlarged view of a region `[x0,y0,x1,y1]` of the last screenshot, to read small text, or to aim exactly at something without a name: `click`, `move_mouse`, `drag` and `scroll` take pixels of this image with `in_zoom=true`.
 
-**`click`** — Click at `(x,y)` screenshot pixels. `button`: left/right/middle. `clicks`: 1-3. `modifiers`: cmd/ctrl/alt/shift/fn.
+**`click`** — Click at `(x,y)` screenshot pixels. `button`: left/right/middle. `clicks`: 1-3. `modifiers`: keys held meanwhile, such as `cmd` (macOS), `ctrl`, `alt` or `shift`.
 
 **`move_mouse`** — Move the pointer to `(x,y)` (hover).
 
@@ -130,13 +135,13 @@ Optional environment variables:
 
 **`scroll`** — Scroll up/down/left/right, optionally after moving the pointer to `(x,y)`.
 
-**`type_text`** — Type text into the focused field (any Unicode; `\n` presses Return, `\t` Tab).
+**`type_text`** — Type text into the focused field (any Unicode; `\n` presses Return, `\t` Tab). On Windows and Linux it is compared with what the field shows: letters that a busy application lost are typed again, and the answer says `Check it` if something is still wrong. On Windows nothing is typed while a button has the keyboard, and a last `\n` is not pressed if the text did not arrive, except in a console that hides it, as when it asks for a password.
 
-**`key`** — Press a key or combo: `return`, `esc`, `tab`, `cmd+c`, `cmd+shift+4`, `f5`, `up`… Letters follow the current keyboard layout.
+**`key`** — Press a key or combo: `return`, `esc`, `tab`, `cmd+c` (macOS), `ctrl+c`, `f5`, `up`… Letters follow the current keyboard layout.
 
-**`hotkey`** — Press a named hotkey or a custom combo. Names: `copy`, `paste`, `cut`, `select all`, `undo`, `redo`, `print`, `save`, `new`, `open`, `close`, `quit`, `switch app`, `switch window`, `spotlight`, `force quit`, `screenshot`, `screenshot selection`, `find` (macOS); `copy`, `paste`, `cut`, `select all`, `undo`, `redo`, `print`, `save`, `new`, `open`, `close`, `quit`, `switch app`, `switch window`, `find`, `screenshot` (Linux). Or pass `keys` for a custom combo like `cmd+shift+4`.
+**`hotkey`** — Press a named hotkey or a custom combo. Names: `copy`, `paste`, `cut`, `select all`, `undo`, `redo`, `print`, `save`, `new`, `open`, `close`, `quit`, `switch app`, `switch window`, `spotlight`, `force quit`, `screenshot`, `screenshot selection`, `find` (macOS); `copy`, `paste`, `cut`, `select all`, `undo`, `redo`, `print`, `save`, `new`, `open`, `close`, `quit`, `switch app`, `switch window`, `find`, `screenshot` (Linux); on Windows also `save as`, `close window`, `start menu`, `search`, `run`, `show desktop`, `explorer`, `task manager` and `screenshot selection`, but not `quit`, `switch window` and `screenshot`. Or pass `keys` for a custom combo like `cmd+shift+4`.
 
-**`cursor_position`** — Current pointer position in screenshot pixels.
+**`cursor_position`** — Current pointer position in screenshot pixels (macOS and Windows).
 
 **`open_application`** — Open or focus an app by name.
 
@@ -144,7 +149,7 @@ Optional environment variables:
 
 **`find_elements`** — List buttons, fields, menus and texts of the window in use, as text. Filter by name or role. Faster than a screenshot.
 
-**`click_element`** — Click a button, menu, link, file or field by its visible name, e.g. `{"name": "Downloads"}`. First choice for every click: it finds the exact position itself. An item of a closed menu is chosen directly, also by its path: `"View > Sort By > Size"`. `double=true` opens files.
+**`click_element`** — Click a button, menu, link, file or field by its visible name, e.g. `{"name": "Downloads"}`. First choice for every click: it finds the exact position itself. An item of a closed menu is chosen directly, also by its path: `"View > Sort By > Size"` (not on GNOME). `double=true` opens files.
 
 **`wait_for`** — Wait until an element (name) or a window (window) appears, or disappears with `gone=true`. Timeout in seconds, 60 at most.
 
@@ -152,7 +157,7 @@ Optional environment variables:
 
 **`window`** — Act on an open window: `focus`, `close`, `minimize`, `maximize`, `left` or `right` (half screen), `restore`.
 
-**`frontmost_app`** — Name and bundle id of the frontmost application.
+**`frontmost_app`** — Name of the application in front (macOS and Windows).
 
 **`list_apps`** — Names of running apps.
 
@@ -160,9 +165,11 @@ Optional environment variables:
 
 **`clipboard_read`** / **`clipboard_write`** — Read or set the clipboard text.
 
-**`check_permissions`** — Check Accessibility / Screen Recording permissions (macOS).
+**`run_command`** — Run a shell command as your user (Linux).
 
-**`status`** — Session state: platform, permissions, lock state, screen size, server version (macOS and Linux).
+**`check_permissions`** — Check Accessibility / Screen Recording permissions (macOS). Windows asks for none: there it is the same as `status`.
+
+**`status`** — Session state: platform, permissions, lock state, screen size, server version.
 
 **`batch`** — Run several actions in ONE call, then return a screenshot (default). Each item is `{"action": <tool name>, …its arguments}`. Stops at the first failing step.
 
@@ -197,7 +204,7 @@ Bolokoni works in French (`fr`), Bamanankan (`bm`), N'Ko (`nqo`) and English (`e
 ```
 
 - The assistant is asked to write to you in that language. How well it does depends on the assistant.
-- On macOS, the title of the green border, the agent cursors and their counter use it too. Without `BOLOKONI_LANG` they follow the language of the system.
+- The title of the green border, the agent cursors and their counter use it too. Without `BOLOKONI_LANG` they follow the language of the system.
 - Whatever the setting, you can type, search and name agents in any of these scripts: `ɛ`, `ɔ`, `ɲ`, `ŋ`, French accents and N'Ko with its tone marks. Names on the screen are found with or without accents and tone marks.
 
 The N'Ko texts are the Bamanankan ones written in the N'Ko script, without tone marks. Corrections from native readers are welcome: all the texts are in `bolokoni_mcp/i18n.py`.
@@ -222,8 +229,8 @@ Several agents can use the same desktop: subagents of one client, or several cli
 - **Control for a longer job.** `agent_control` with `take` keeps the others from acting until `release`, or until 60 seconds pass without an action (`seconds` changes that). They can still take screenshots.
 - **No blind typing.** If another agent has used the desktop since an agent last looked, its next click by position, keystroke or unaddressed `click_element` is refused until it looks again.
 - **Own coordinates.** Each agent keeps the scale of its own last screenshot (macOS).
-- **You can see who does what.** On macOS, each agent has a coloured cursor with its name and what it is doing (`clicking Downloads`, `typing`), and a counter in the corner. Typed text, commands and addresses are never shown. The cursors let clicks through and are left out of the agents' own screenshots. The cursor of the agent at work moves in real time: with the pointer, and with the text while it types. The others mark where their agent last acted; the real pointer is still shared.
-- **You can read along.** While an agent types on macOS, the page scrolls to keep the line in view, and typing waits when the application falls behind. This needs an application that tells where its insertion point is (Word and TextEdit do); in the others, text is typed as before.
+- **You can see who does what.** Each agent has a coloured cursor with its name and what it is doing (`clicking Downloads`, `typing`), and a counter in the corner. Typed text, commands and addresses are never shown. The cursors let clicks through and are left out of the agents' own screenshots. The cursor of the agent at work moves in real time: with the pointer, and with the text while it types. The others mark where their agent last acted; the real pointer is still shared.
+- **You can read along.** While an agent types, its cursor goes along with the text, line after line, the page scrolls to keep it in view, and typing waits when the application falls behind. This needs an application that tells where its insertion point is: Word and TextEdit do on macOS, Notepad, LibreOffice and the browsers on Windows, LibreOffice and many others on Linux. In the rest, text is typed all the same.
 
 Agents that share one server must pass their name in the `agent` argument that every tool accepts. Without it they count as one agent. For example, ask Claude Code: "Use two subagents, named Researcher and Writer. Each passes its name as `agent` to Bolokoni."
 
@@ -236,6 +243,19 @@ Agents that share one server must pass their name in the `agent` argument that e
 **`agent_tasks`** — Shared list: `add` (`title`, `details`, `assign_to`, `after`), `list`, `claim`, `done`, `fail`, `release`, `remove`. The tasks of an agent that disappears become free again.
 
 Bolokoni does not start agents itself: your client does. What they share is kept in a file readable only by you, in `~/Library/Application Support/bolokoni` (macOS), `~/.local/share/bolokoni` (Linux) or `%LOCALAPPDATA%\bolokoni` (Windows). Messages and finished tasks are deleted after a day, other tasks after a week.
+
+## Applications that do not describe themselves
+
+Clicking by name needs an application that describes its buttons and fields to the system. For the others (games, drawings, some older programs) the assistant works from the image: `zoom`, then `click` with `in_zoom=true`.
+
+- **Browsers based on Chromium, on Linux**, describe their pages only if they were started for it. Bolokoni starts them this way itself. If one is already open, close it first, or start it with `--force-renderer-accessibility`.
+- **Java, on Linux**: install `libatk-wrapper-java-jni`, then start the application with this variable (the paths are those of Debian on a PC):
+
+```bash
+export JAVA_TOOL_OPTIONS="-Xbootclasspath/a:/usr/share/java/java-atk-wrapper.jar -Djava.library.path=/usr/lib/x86_64-linux-gnu/jni -Djavax.accessibility.assistive_technologies=org.GNOME.Accessibility.AtkWrapper"
+```
+
+- **Java, on Windows**: only the image, for now.
 
 ## Tips
 
@@ -264,10 +284,16 @@ Unit tests for the pure logic (normalization, element matching) — no desktop n
 python3 tests/test_agents.py
 ```
 
-Several agents: turns, messages, tasks, and two real servers side by side. It does not touch your desktop either.
+Several agents: turns, messages, tasks, and two real servers side by side. It does not touch your desktop either. `tests/test_workflow.py` does the same for `run_sequence`, `tests/test_typing.py` for the way text is typed on Windows, against imitations of real applications, and `tests/test_linux.py` for what is particular to Linux.
+
+```bash
+python tests/live_windows.py basics web
+```
+
+On Windows only, and **on a machine you do not need meanwhile**: this one opens windows, clicks, types and draws for real, then compares with what each application received. `.github/workflows/windows.yml` runs it on GitHub's machines (Windows Server 2022, Windows Server 2025, Windows 11), from the Actions tab or when the branch `test-windows` is pushed.
 
 ## License
 
 [MIT](LICENSE)
 
-This is an independent project, not affiliated with Anthropic, Apple, GNOME or KDE.
+This is an independent project, not affiliated with Anthropic, Apple, Microsoft, GNOME or KDE.

@@ -44,7 +44,7 @@ SETTLE = float(os.environ.get("BOLOKONI_SETTLE", "0.3"))
 GLIDE = float(os.environ.get("BOLOKONI_GLIDE", "0.35"))  # longest pointer movement, in seconds
 
 from . import __version__ as SERVER_VERSION, i18n  # noqa: E402
-from .util import norm, match_elements, site  # noqa: E402
+from .util import ZoomView, norm, match_elements, site  # noqa: E402
 from .agents import AGENT_TOOLS, INSTRUCTIONS as AGENT_INSTRUCTIONS, Coordinator, with_agent_tools  # noqa: E402
 from .workflow import SequenceEngine  # noqa: E402
 
@@ -405,8 +405,11 @@ def _draw_highlights(img, sx, sy):
     return out, lines
 
 
+ZOOM = ZoomView()
+
+
 def t_zoom(args):
-    """Full-resolution crop of a region given in last-screenshot pixels."""
+    """Enlarged crop of a region given in last-screenshot pixels."""
     if _scale["w"] is None:
         raise RuntimeError("take a screenshot first")
     x0, y0, x1, y1 = (float(v) for v in args["region"])
@@ -427,18 +430,21 @@ def t_zoom(args):
         raise ValueError("region is outside the screen")
     try:
         cw, ch = CGImageGetWidth(crop), CGImageGetHeight(crop)
-        max_w = int(args.get("max_width") or MAX_WIDTH)
-        f = min(1.0, max_w / cw, max_w / ch)
-        ow, oh = max(1, round(cw * f)), max(1, round(ch * f))
+        ow, oh = ZOOM.larger(cw, ch)
+        f = min(1.0, int(args.get("max_width") or ow) / ow)
+        ow, oh = max(1, round(ow * f)), max(1, round(oh * f))
         out = _render(crop, ow, oh)
+        # the crop starts on a whole pixel and stops at the edge of the screen
+        left, top = max(0, math.floor(rx)), max(0, math.floor(ry))
+        ZOOM.shown((left / k / _scale["x"], top / k / _scale["y"], (left + cw) / k / _scale["x"], (top + ch) / k / _scale["y"]), (ow, oh))
     finally:
         CGImageRelease(crop)
     try:
         jpeg = _encode_jpeg(out, max(JPEG_QUALITY, 0.8))
     finally:
         CGImageRelease(out)
-    return _img_content(jpeg, f"Zoom of [{x0:.0f},{y0:.0f},{x1:.0f},{y1:.0f}] at {ow}x{oh} px. "
-                              "Coordinates for actions still refer to the full screenshot.")
+    return _img_content(jpeg, f"Zoom of [{x0:.0f},{y0:.0f},{x1:.0f},{y1:.0f}] at {ow}x{oh} px. To act on something seen in it, "
+                              "give its pixels in this image with in_zoom=true. Without in_zoom, coordinates are pixels of the full screenshot.")
 
 
 # --------------------------------------------------------------- mouse ----
@@ -2016,7 +2022,7 @@ def t_batch(args):
             out.append({"type": "text", "text": f"step {i + 1}: unknown action {name!r}; stopped"})
             break
         try:
-            res = TOOLS[name][0](step)
+            res = TOOLS[name][0](ZOOM.plain(name, step))
         except Exception as e:
             out.append({"type": "text", "text": f"step {i + 1} ({name}) failed: {e}; stopped"})
             break
@@ -2400,7 +2406,8 @@ TOOLS = {
                            "Use it to see the screen and decide the next action without a round trip.",
                 {"max_width": {"type": "integer", "description": f"Max width, default {MAX_WIDTH}"},
                  "quality": {"type": "number", "description": f"JPEG quality 0-1, default {JPEG_QUALITY}"}}, [], True, False),
-    "zoom": (t_zoom, "Full-resolution view of a region [x0,y0,x1,y1] of the last screenshot, to read small text.",
+    "zoom": (t_zoom, "Enlarged view of a region [x0,y0,x1,y1] of the last screenshot, to read small text, or to aim exactly at "
+                     "something without a name: click it then with in_zoom=true.",
              {"region": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4},
               "max_width": {"type": "integer"}}, ["region"], False, False),
     "click": (t_click, "Click at (x,y) screenshot pixels.",
@@ -2482,7 +2489,7 @@ TOOLS = {
 
 def _tool_schema(name):
     _f, _d, _p, _r, ro, after = TOOLS[name]
-    props = dict(_p)
+    props = {**_p, **(ZOOM.PROP if name in ZOOM.TOOLS else {})}
     if after:
         props.update(AFTER)
     return {
@@ -2495,6 +2502,7 @@ def _tool_schema(name):
 
 def _call(name, args):
     _f, _d, _p, _r, _ro, after = TOOLS[name]
+    args = ZOOM.plain(name, args)
     res = _f(args)
     content = res if isinstance(res, list) else [{"type": "text", "text": str(res)}]
     if after and args.get("screenshot_after"):
@@ -2505,13 +2513,13 @@ def _call(name, args):
 
 # -------------------------------------------------------------- agents ----
 def _save_view():
-    return dict(_scale), _target, _tab
+    return dict(_scale), _target, _tab, ZOOM.view
 
 
 def _restore_view(view):
     global _target, _tab
     _scale.update(view[0])
-    _target, _tab = view[1:]
+    _target, _tab, ZOOM.view = view[1:]
 
 
 def _locate(name, args):

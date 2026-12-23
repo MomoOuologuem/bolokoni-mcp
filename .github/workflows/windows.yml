@@ -1,0 +1,68 @@
+# Bolokoni on real Windows desktops: unit tests, then clicks, typing, menus, browsers and drawings on the screen.
+name: Windows
+
+on:
+  push:
+    branches: [test-windows]
+    paths: ["bolokoni_mcp/**", "tests/*.py", "!tests/film_windows.py", bolokoni.py, .github/workflows/windows.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.14"]
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python tests/test_agents.py
+        if: always()
+      - run: python tests/test_logic.py
+        if: always()
+      - run: python tests/test_workflow.py
+        if: always()
+      - run: python tests/test_protocol.py
+        if: always()
+      - run: python tests/test_typing.py
+        if: always()
+
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-2022, windows-11-arm]
+        groups: ["basics forms wpf", "windows notepad explorer console", "agents esc reach", "web", "toolkits"]
+        include:
+          - {os: windows-2022, groups: office}
+          - {os: windows-2025, groups: office}
+          - {os: windows-2025, groups: "basics forms agents", scale: "--scale=2"}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - if: matrix.groups == 'toolkits'
+        run: python -m pip install --quiet --disable-pip-version-check PySide6-Essentials
+        continue-on-error: true
+      - if: matrix.groups == 'office'
+        run: choco install libreoffice-fresh -y --no-progress --limit-output | Select-Object -Last 3
+      - name: Put away the welcome pages of a new Windows and of Edge
+        run: |
+          New-Item -Force -Path HKLM:\SOFTWARE\Policies\Microsoft\Edge | Out-Null
+          Set-ItemProperty -Path HKLM:\SOFTWARE\Policies\Microsoft\Edge -Name HideFirstRunExperience -Value 1 -Type DWord
+          $k = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\wsl.exe'  # its request to be updated opens a console over the tests
+          New-Item -Force -Path $k | Out-Null
+          Set-ItemProperty $k Debugger 'systray.exe'
+          Get-Process WWAHost, wsl -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep 1
+      - run: python tests/live_windows.py --images --screen=1920x1080 ${{ matrix.scale }} ${{ matrix.groups }}

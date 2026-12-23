@@ -6,19 +6,40 @@ KDE: they go through the desktop portal, which asks the user first; windows thro
 Commands run as the logged-in user, never as root.
 Coordinates are always pixels of the most recent full screenshot.
 """
-import base64, ctypes, fcntl, glob, io, json, os, pwd, re, shutil, signal, subprocess, sys, threading, time, unicodedata, warnings
+import base64, collections, ctypes, fcntl, glob, io, json, os, pwd, re, shlex, shutil, signal, subprocess, sys, threading, time, unicodedata, warnings
 
 _uid = os.getuid()
 os.environ.setdefault("XDG_RUNTIME_DIR", f"/run/user/{_uid}")
 os.environ.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path=/run/user/{_uid}/bus")
-os.environ.setdefault("WAYLAND_DISPLAY", "wayland-0")
-os.environ.setdefault("SHELL", pwd.getpwuid(_uid).pw_shell or "/bin/bash")
 
 import gi
 gi.require_version("Gst", "1.0")
 gi.require_version("Gdk", "3.0")
 gi.require_version("Atspi", "2.0")
-from gi.repository import Atspi, Gdk, Gio, GLib, Gst  # noqa: E402
+from gi.repository import Gio, GLib  # noqa: E402
+
+
+def session_environment():
+    """Many clients start their servers with hardly any environment. What is missing is taken from the session:
+    without it, the applications opened from here find neither the screen nor the language."""
+    if os.environ.get("XDG_SESSION_TYPE") == "tty":  # through ssh
+        del os.environ["XDG_SESSION_TYPE"]
+    if not (os.environ.get("DISPLAY") and os.environ.get("XDG_SESSION_TYPE")):
+        try:
+            for line in Gio.bus_get_sync(Gio.BusType.SESSION, None).call_sync(
+                    "org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.DBus.Properties", "Get",
+                    GLib.Variant("(ss)", ("org.freedesktop.systemd1.Manager", "Environment")), None, 0, 5000, None).unpack()[0]:
+                name, _, value = line.partition("=")
+                os.environ.setdefault(name, value)
+        except GLib.Error:
+            pass  # a session without systemd
+    os.environ.setdefault("WAYLAND_DISPLAY", "wayland-0")
+    os.environ.setdefault("XDG_SESSION_TYPE", "wayland")
+    os.environ.setdefault("SHELL", pwd.getpwuid(_uid).pw_shell or "/bin/bash")
+
+
+session_environment()  # before Gdk, which looks for the screen at once
+from gi.repository import Atspi, Gdk, Gst  # noqa: E402
 
 
 def is_kde():
@@ -50,8 +71,11 @@ except ImportError:  # isolated mode hides packages installed for this user only
         np = None
 
 from . import __version__, i18n  # noqa: E402
-from .agents import AGENT_TOOLS, INSTRUCTIONS as AGENT_INSTRUCTIONS, AgentError, Coordinator, with_agent_tools  # noqa: E402
+from .agents import AGENT_TOOLS, INSTRUCTIONS as AGENT_INSTRUCTIONS, AgentError, Coordinator, file_lock, with_agent_tools  # noqa: E402
+from .overlay_linux import CLASS as OVERLAY, FILMED, MARK, clear_screen, image_taken, kwin_lock, touch  # noqa: E402
+from .util import ZoomView  # noqa: E402
 from .workflow import SequenceEngine  # noqa: E402
+from .x11 import X11  # noqa: E402
 
 MAX_WIDTH = int(os.environ.get("BOLOKONI_MAX_WIDTH", "1280"))
 QUALITY = int(os.environ.get("BOLOKONI_JPEG_QUALITY", "70"))
@@ -127,8 +151,10 @@ class Desktop:
         self.rd = self.stream = self.pipe = self.sink = None
         self.subs, self.last_used, self.last_input = [], 0.0, 0.0
         self.pos = None              # last pointer position we set, in stream pixels
+        self.size = None             # of the screen in the units of the pointer, when the stream has others
         self.scale = None            # stream pixels per screenshot pixel
         self.clip_text = None        # text we currently offer, if any
+        self.served = threading.Event()  # an application has read it
         threading.Thread(target=self._reaper, daemon=True).start()
 
     def call(self, dest, path, iface, method, args=None, fds=False):
@@ -234,18 +260,23 @@ class Desktop:
     # ---- capture
     def frame(self):
         self.ensure()
-        lag = 0.12 - (time.time() - self.last_input)  # let the last action reach the stream
-        if lag > 0:
-            time.sleep(lag)
-        deadline = time.time() + 5
-        while time.time() < deadline:
-            sample = self.sink.get_property("last-sample")
-            if sample:
-                break
-            time.sleep(0.02)
-        else:
-            self.close()
-            raise ToolError("No image received from the screen.")
+        lag, drawn = 0.12 - (time.time() - self.last_input), COORD.drawing()  # let the last action reach the stream
+        if drawn:  # no cursors or border of ours in the image
+            lag = max(lag, hide_overlay())
+        try:
+            if lag > 0:
+                time.sleep(lag)
+            start = time.time()
+            while True:
+                sample, waited = self.sink.get_property("last-sample"), time.time() - start
+                if sample and not (drawn and waited < 1.2 and marked(sample)):
+                    break
+                if waited > 5:
+                    self.close()
+                    raise ToolError("No image received from the screen.")
+                time.sleep(0.01)
+        finally:
+            image_taken(COORD.folder)
         s = sample.get_caps().get_structure(0)
         w, h = s.get_value("width"), s.get_value("height")
         ok, info = sample.get_buffer().map(Gst.MapFlags.READ)
@@ -255,6 +286,7 @@ class Desktop:
             data = bytes(info.data)
         finally:
             sample.get_buffer().unmap(info)
+        COORD.screen = tuple(self.size or (w, h))
         return Image.frombuffer("RGB", (w, h), data, "raw", "BGRX", len(data) // h, 1)
 
     def to_stream(self, x, y):
@@ -263,15 +295,18 @@ class Desktop:
         return float(x) * self.scale, float(y) * self.scale
 
     # ---- input
-    def rcall(self, method, sig=None, args=()):
-        self.last_input = time.time()
-        self.call(RD, self.rd, RD + ".Session", method, GLib.Variant(sig, args) if sig else None)
+    def rcall(self, method, sig=None, args=(), wait=True):
+        self.last_input, args = time.time(), GLib.Variant(sig, args) if sig else None
+        if wait:
+            self.call(RD, self.rd, RD + ".Session", method, args)
+        else:  # a glide stays smooth; and GNOME answers between two images, 20 ms or more on a slow machine
+            self.bus.call(RD, self.rd, RD + ".Session", method, args, None, 0, 10000, None, None)
 
     def move(self, x, y, glide=True):
-        """Glide to x,y like a hand would, so the user can follow the pointer."""
+        """Glide to x,y like a hand would, from where this agent last was, so the user can follow the pointer."""
         self.ensure()
         sx, sy = self.to_stream(x, y)
-        px, py = self.pos or (MAX_WIDTH * self.scale / 2, MAX_WIDTH * self.scale * 0.28)
+        px, py = COORD.place or self.pos or (MAX_WIDTH * self.scale / 2, MAX_WIDTH * self.scale * 0.28)
         dist = ((sx - px) ** 2 + (sy - py) ** 2) ** 0.5
         if glide and GLIDE > 0 and dist > 8:
             span = GLIDE * min(1.0, 0.35 + 0.65 * dist / (MAX_WIDTH * self.scale * 0.6))
@@ -283,17 +318,16 @@ class Desktop:
         self.point(sx, sy)
 
     def point(self, sx, sy, wait=True):
-        if wait:
-            self.rcall("NotifyPointerMotionAbsolute", "(sdd)", (self.stream, sx, sy))
-        else:  # no round trip, so the glide stays smooth
-            self.bus.call(RD, self.rd, RD + ".Session", "NotifyPointerMotionAbsolute",
-                          GLib.Variant("(sdd)", (self.stream, sx, sy)), None, Gio.DBusCallFlags.NONE, 10000, None, None)
+        self.rcall("NotifyPointerMotionAbsolute", "(sdd)", (self.stream, sx, sy), wait)
         self.pos = (sx, sy)
+        COORD.publish(sx, sy)
 
     def button(self, name, down):
         code = {"left": 0x110, "right": 0x111, "middle": 0x112}.get(name)
         if code is None:
             raise ToolError(f"Unknown button: {name}")
+        if self.pos:  # the user may have touched the mouse since the pointer got there
+            self.point(*self.pos, wait=False)
         self.rcall("NotifyPointerButton", "(ib)", (code, down))
 
     def keysym(self, sym, down):
@@ -316,6 +350,7 @@ class Desktop:
                 with os.fdopen(fds.get(ret.unpack()[0]), "wb") as f:
                     f.write(text.encode())
                 ok = True
+                self.served.set()
             except Exception as e:
                 log("clipboard transfer failed:", e)
             try:
@@ -326,6 +361,7 @@ class Desktop:
 
     def clip_set(self, text):
         self.ensure()
+        self.served.clear()
         self.rcall("SetSelection", "(a{sv})", ({"mime-types": GLib.Variant("as", TEXT_MIMES)},))
         self.clip_text = text
         time.sleep(0.1)
@@ -524,7 +560,8 @@ class KdeDesktop(Desktop):
             return "(oa{sv}ui)", (self.rd, {}, *args)
         return "(oa{sv}iu)", (self.rd, {}, args[0], int(args[1]))  # button, key code, key symbol
 
-    def rcall(self, method, sig=None, args=()):
+    def rcall(self, method, sig=None, args=(), wait=True):
+        """It always waits: the portal answers several calls at the same time, and one could overtake another."""
         self.last_input = time.time()
         sig, args = self.convert(method, args)
         self.call(PORTAL, PORTAL_PATH, P_RD, method, GLib.Variant(sig, args))
@@ -532,13 +569,9 @@ class KdeDesktop(Desktop):
     def point(self, sx, sy, wait=True):
         if self.size:
             sx, sy = min(max(sx, 0), self.size[0] - 1), min(max(sy, 0), self.size[1] - 1)
-        if wait:
-            self.rcall("NotifyPointerMotionAbsolute", None, (None, sx, sy))
-        else:
-            sig, args = self.convert("NotifyPointerMotionAbsolute", (None, sx, sy))
-            self.bus.call(PORTAL, PORTAL_PATH, P_RD, "NotifyPointerMotionAbsolute", GLib.Variant(sig, args),
-                          None, Gio.DBusCallFlags.NONE, 10000, None, None)
+        self.rcall("NotifyPointerMotionAbsolute", None, (None, sx, sy), wait)
         self.pos = (sx, sy)
+        COORD.publish(sx, sy)
 
     def clip_set(self, text):
         self.call("org.kde.klipper", "/klipper", "org.kde.klipper.klipper", "setClipboardContents", GLib.Variant("(s)", (text,)))
@@ -577,25 +610,61 @@ def kwin(body, **values):
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
         f.write(js)
     try:
-        sid = call("/Scripting", I, "loadScript", GLib.Variant("(ss)", (path, name))).unpack()[0]
-        call(f"/Scripting/Script{sid}", "org.kde.kwin.Script", "run")
-        if not _kwin["ready"].wait(4):
-            raise ToolError("KWin did not answer.")
+        with kwin_lock():
+            try:
+                sid = call("/Scripting", I, "loadScript", GLib.Variant("(ss)", (path, name))).unpack()[0]
+                call(f"/Scripting/Script{sid}", "org.kde.kwin.Script", "run")
+                if not _kwin["ready"].wait(4):
+                    raise ToolError("KWin did not answer.")
+            finally:
+                try:
+                    call("/Scripting", I, "unloadScript", GLib.Variant("(s)", (name,)))
+                except GLib.Error:
+                    pass
     except GLib.Error as e:
         raise ToolError(f"KWin refused the request: {e.message}")
+    except TimeoutError:
+        raise ToolError("KWin is busy with another request. Try again shortly.") from None
     finally:
         os.unlink(path)
-        try:
-            call("/Scripting", I, "unloadScript", GLib.Variant("(s)", (name,)))
-        except GLib.Error:
-            pass
     r = json.loads(_kwin["got"])
     if "error" in r:
         raise ToolError("KWin: " + r["error"])
     return r.get("ok")
 
 
+def hide_overlay():
+    """Leave our cursors and border out of the next image. Returns how long that takes to reach it."""
+    if KDE and not FILMED:
+        try:
+            new = kwin("""
+                var ours = workspace.stackingOrder.filter(function(w) { return !w.deleted && String(w.resourceClass) === V.cls; });
+                if (ours.length && ours[0].excludeFromCapture === undefined) return -1;  // before Plasma 6.6
+                var fresh = ours.filter(function(w) { return !w.excludeFromCapture; });
+                fresh.forEach(function(w) { w.excludeFromCapture = true; });
+                return fresh.length;""", cls=OVERLAY)
+            if new >= 0:
+                return 0.2 if new else 0
+        except ToolError as e:
+            log("overlay not left out of the image:", e)
+    clear_screen(COORD.folder)
+    return 0
+
+
+def marked(sample):
+    """Do our cursors and border still show in this image? See overlay_linux."""
+    size, h = sample.get_buffer().get_size(), sample.get_caps().get_structure(0).get_value("height")
+    b, g, r = sample.get_buffer().extract_dup(size // h + 4, 3)  # second pixel of the second line
+    return all(abs(v - m) <= 2 for v, m in zip((r, g, b), MARK))
+
+
 HELPERS = ("prlcp", "prlcc")  # hidden windows of Parallels, for its shared clipboard
+
+
+def kde_app_name(name):
+    """'org.kde.dolphin' -> 'dolphin'. A page opened as an application is called 'brave-example.com__-Default': 'brave'."""
+    page = re.match(r"([a-z]+)-(.+__.*|[a-p]{32})-(default|profile.*)$", name or "", re.I)
+    return (page[1] if page else (name or "unknown").removesuffix(".desktop").split(".")[-1]).lower()
 
 
 def kde_windows(everything=False):
@@ -607,8 +676,9 @@ def kde_windows(everything=False):
                 title: String(w.caption), pid: w.pid, popup: w.popupWindow, on: w.active, min: w.minimized,
                 desk: w.onAllDesktops || !w.desktops.length || w.desktops.indexOf(workspace.currentDesktop) >= 0 ? '' : String(w.desktops[0].name), frame: g(w.frameGeometry),
                 client: g(w.clientGeometry), buffer: g(w.bufferGeometry)}; });""", all=everything)
+    rows = [w for w in rows if w["cls"] != OVERLAY]
     for w in rows:
-        w["app"] = (w["file"] or w["cls"] or "unknown").removesuffix(".desktop").split(".")[-1].lower()
+        w["app"] = kde_app_name(w["file"] or w["cls"])
     return [w for w in rows if everything or w["app"] not in ("plasmashell", *HELPERS)]
 
 
@@ -648,16 +718,26 @@ def kde_focus(wid):
     return False
 
 
+def outer_box(win):
+    """Box of a window as it gives it; from what it holds when it gives none (Java)."""
+    box = box_of(win)
+    if box[2] <= 1 or box[3] <= 1:
+        inner = content_box(win)
+        if inner:
+            return inner[0], inner[1], inner[2] - inner[0], inner[3] - inner[1]
+    return box
+
+
 def kde_place(win):
     """(KWin window, box) of an accessible window, or None."""
-    pid, (_x, _y, w, h) = win.get_process_id(), box_of(win)
-    gtk = (win.get_application().get_toolkit_name() or "").upper().startswith("GTK")
+    pid, (_x, _y, w, h) = win.get_process_id(), outer_box(win)
+    gtk = (owner_of(win).get_toolkit_name() or "").upper().startswith("GTK")
     name, best = norm(win.get_name()), None
     for k in kde_windows(True):
         if k["pid"] != pid or k["min"]:
             continue
-        # GTK may count its shadow (buffer) or give the position of the window inside it (x, y).
-        box = min([k["client"]] + ([k["frame"], k["buffer"]] if gtk else []), key=lambda b: abs(b[2] - w) + abs(b[3] - h))
+        # GTK and Chromium may count the shadow (buffer); GTK may also give the position of the window inside it (x, y).
+        box = min([k["client"], k["buffer"]] + ([k["frame"]] if gtk else []), key=lambda b: abs(b[2] - w) + abs(b[3] - h))
         fit = abs(box[2] - w) + abs(box[3] - h)
         score = (0 if name and name in norm(k["title"]) else 1, fit, not k["on"])
         if fit <= 4 or (score[0] == 0 and fit < 200):
@@ -671,7 +751,7 @@ def kde_origin(win):
     found = kde_place(win)
     if not found:
         return None
-    (x, y, _w, _h), box, at = box_of(win), found[1], desk().at
+    (x, y, _w, _h), box, at = outer_box(win), found[1], desk().at
     return box[0] - x - at[0], box[1] - y - at[1]
 
 
@@ -715,8 +795,9 @@ def kde_window(a, act, want):
     return [text("Done." + focus_note() + (names_hint() if act == "focus" else ""))]
 
 
-def menu_paths(root, seconds=3.0):
-    """(item, 'Menu > Item', has a submenu) for the menus of a window's menu bar, closed ones included."""
+def menu_paths(root, seconds=3.0, along=()):
+    """(item, 'Menu > Item', has a submenu) for the menus of a window's menu bar, closed ones included.
+    along: names of a whole path, to look only there; LibreOffice has 700 items."""
     end, stack, bars = time.time() + seconds, [(root, 0)], []
     while stack and time.time() < end and not bars:
         n, depth = stack.pop(0)
@@ -738,6 +819,9 @@ def menu_paths(root, seconds=3.0):
             except GLib.Error:
                 continue
             here = (f"{path} > {name}" if path else name) if name else path
+            level = path.count(" > ") + 1 if path else 0
+            if name and level < len(along) and plain(name) != along[level]:
+                continue
             if name and depth:
                 yield c, here, more
             if more and depth < 6:
@@ -751,17 +835,43 @@ def plain(v):
 def closed_menu_item(root, want):
     """Choose an item without opening its menu: (node, path), or None. want may be a path, 'View > Sort By > Size'."""
     want = [plain(p) for p in want.split(">") if p.strip()]
-    hits = [(n, p) for n, p, more in menu_paths(root) if not more and [plain(x) for x in p.split(" > ")][-len(want):] == want]
+
+    def look(**where):
+        return [(n, p) for n, p, more in menu_paths(root, **where) if not more and [plain(x) for x in p.split(" > ")][-len(want):] == want]
+    hits = len(want) > 1 and look(along=want) or look()
     if len(hits) > 1:
         raise ToolError("Several menu items have this name, give the path: " + "; ".join(p for _n, p in hits[:12]))
     return hits[0] if hits else None
+
+
+def app_name(app):
+    """Name of an application of the accessibility tree; its program when it gives none."""
+    name = app.get_name() or ""
+    if not name:
+        try:
+            with open(f"/proc/{app.get_process_id()}/comm") as f:
+                name = f.read().strip()
+        except OSError:
+            pass
+    return name
+
+
+def owner_of(node):
+    """The application a node belongs to: Qt does not always say it."""
+    app = node if node.get_role_name() == "application" else node.get_application()
+    if not app:
+        pid, desktop = node.get_process_id(), Atspi.get_desktop(0)
+        app = next((a for a in (desktop.get_child_at_index(i) for i in range(desktop.get_child_count())) if a and a.get_process_id() == pid), None)
+    if not app:
+        raise ToolError("This application does not describe its interface. Use screenshot and click.")
+    return app
 
 
 def kde_find_root(app):
     """KDE version of find_root: KWin names the window, its process leads to the interface."""
     pump()
     desktop = Atspi.get_desktop(0)
-    apps = [a for a in (desktop.get_child_at_index(i) for i in range(desktop.get_child_count())) if a and a.get_name()]
+    apps = [a for a in (desktop.get_child_at_index(i) for i in range(desktop.get_child_count())) if a]
     if norm(app) in ("desktop", "dock", "bureau", "panel", "plasmashell"):
         shell = next((a for a in apps if a.get_name() == "plasmashell"), None)
         if not shell:
@@ -787,7 +897,7 @@ def kde_find_root(app):
     if not node:
         raise ToolError(f"{hit['app']} does not describe its interface. Use screenshot and click.")
     wins = [w for w in (node.get_child_at_index(j) for j in range(node.get_child_count())) if w]
-    want = norm(hit["title"])
+    wins, want = in_use_first(wins) if hit["on"] else wins, norm(hit["title"])
     for test in (lambda w: norm(w.get_name()) and norm(w.get_name()) == want, lambda w: norm(w.get_name()) and norm(w.get_name()) in want,
                  lambda w: fresh(w).get_state_set().contains(Atspi.StateType.ACTIVE)):
         found = next((w for w in wins if test(w)), None)
@@ -848,17 +958,35 @@ def focused_app_names():
     return [v for v in out if len(v) > 2]
 
 
+X = X11()  # windows that Wayland says nothing about, on GNOME
+
+
+def accessible_apps():
+    desktop = Atspi.get_desktop(0)
+    return [a for a in (desktop.get_child_at_index(i) for i in range(desktop.get_child_count())) if a]
+
+
+def x_window(app, title=None):
+    """The X11 window of an application, named as windows() does; None if it has none, and on KDE."""
+    rows = [] if KDE else list(reversed(X.windows()))
+    if not rows:
+        return None
+    pids = {a.get_process_id() for a in accessible_apps() if app_name(a) == app}
+    mine = [w for w in rows if w["app"] == app or w["pid"] in pids]
+    return next((w for w in mine if title is None or w["title"] == title), None)
+
+
 def windows():
-    """[(app, title, active)] from KWin or the accessibility tree; [] if unavailable."""
+    """[(app, title, active)] from KWin, or the accessibility tree and the X server; [] if unavailable."""
     if KDE:
         return [(w["app"], w["title"], w["on"]) for w in reversed(kde_windows())]
     pump()
-    out = []
+    out, pids = [], {}
     root = Atspi.get_desktop(0)
     for i in range(root.get_child_count()):
         try:  # one busy or starting application must not hide the others
             app = root.get_child_at_index(i)
-            name = app.get_name() if app else ""
+            name = app_name(app) if app else ""
             if not app or name == "gnome-shell":
                 continue
             for j in range(min(app.get_child_count(), 30)):
@@ -868,8 +996,14 @@ def windows():
                 active = fresh(w).get_state_set().contains(Atspi.StateType.ACTIVE)
                 if w.get_name() or active:
                     out.append((name, w.get_name(), active))
+                    pids[app.get_process_id()] = name
         except GLib.Error:
             continue
+    for w in X.windows():
+        if w["pid"] not in pids:
+            out.append((w["app"], w["title"], w["on"]))
+        elif w["on"] and not any(on for _n, _t, on in out):
+            out = [(n, t, n == pids[w["pid"]] and t == w["title"]) for n, t, _on in out]
     if out and not any(on for _n, _t, on in out):  # some GTK 4 applications do not say they are active
         try:
             names = focused_app_names()
@@ -938,7 +1072,7 @@ def t_windows(a):
 
 
 # ---- interface elements by name (accessibility tree)
-CLICK_ACTIONS = ("click", "press", "activate", "toggle", "jump", "expand or contract", "select")
+CLICK_ACTIONS = ("click", "press", "activate", "toggle", "check", "uncheck", "jump", "open", "expand or contract", "select")
 TEXT_ROLES = ("text", "entry", "password text", "terminal", "document web", "editbox", "spin button")
 ROW_ROLES = ("list item", "table row", "tree item", "row", "page tab", "icon", "table cell")
 USEFUL = ROW_ROLES + TEXT_ROLES + ("push button", "button", "toggle button", "check box", "radio button", "combo box", "menu", "menu item",
@@ -1017,6 +1151,11 @@ def same_app(want, name):
     return any(v in flat for v in internal_names(want))
 
 
+def in_use_first(wins):
+    """The same windows, the active one first: several may have the same title."""
+    return sorted(wins, key=lambda w: not fresh(w).get_state_set().contains(Atspi.StateType.ACTIVE)) if len(wins) > 1 else wins
+
+
 def find_root(app):
     """(node, is_shell) to search: the desktop shell, a named app, or the window in use."""
     if KDE:
@@ -1038,7 +1177,7 @@ def find_root(app):
     desktop, best = Atspi.get_desktop(0), None
     for i in range(desktop.get_child_count()):
         a = desktop.get_child_at_index(i)
-        name = a.get_name() if a else ""
+        name = app_name(a) if a else ""
         if not name or (not shell and name == "gnome-shell"):
             continue
         if norm(name) == norm(app) or (best is None and norm(app) in norm(name)):
@@ -1047,15 +1186,21 @@ def find_root(app):
                 break
     if best is None and app:  # the displayed name was given
         best = next((a for a in (desktop.get_child_at_index(i) for i in range(desktop.get_child_count()))
-                     if a and a.get_name() not in ("", "gnome-shell") and a.get_child_count() and same_app(app, a.get_name())), None)
+                     if a and app_name(a) not in ("", "gnome-shell") and a.get_child_count() and same_app(app, app_name(a))), None)
     if best is None and app:  # a window title was given
+        hits = []
         for i in range(desktop.get_child_count()):
             a = desktop.get_child_at_index(i)
             for j in range(a.get_child_count() if a and a.get_name() != "gnome-shell" else 0):
                 w = a.get_child_at_index(j)
                 if w and norm(app) in norm(w.get_name()):
-                    return w, False
+                    hits.append(w)
+        if hits:
+            return in_use_first(hits)[0], False
     if best is None:
+        hit = next((w for w in windows() if norm(app) in norm(w[0]) or norm(app) in norm(w[1])), None)
+        if hit:
+            raise ToolError(f"{hit[0]} does not describe its interface. Use screenshot and click.")
         raise ToolError(f"No running application matches '{app}'. Use list_windows or open_application.")
     if title is not None:
         same = [w for w in (best.get_child_at_index(j) for j in range(best.get_child_count())) if w]
@@ -1065,17 +1210,25 @@ def find_root(app):
     return best, shell
 
 
+def text_in(node, most):
+    """The beginning of what an element holds. LibreOffice gives nothing if asked for more than there is."""
+    return " ".join(Atspi.Text.get_text(node, 0, min(most, Atspi.Text.get_character_count(node))).split())
+
+
+# LibreOffice also describes closed menus and lists, and on KDE a second menu bar that is never drawn. They have no place.
+FOLDED = ("menu bar", "menu", "menu item", "check menu item", "radio menu item", "popup menu", "list", "list box")
+
+
 def elements(root, max_nodes=2500, seconds=5.0, stop=None, hidden_rows=False):
     """Visible elements under root, in reading order; ends early at the first one stop() accepts."""
     ST, out, seen, end = Atspi.StateType, [], 0, time.time() + seconds
-    stack, inside = [(root, 0)], 10 ** 6  # inside: depth of the off-screen row being read
+    stack, inside = [(root, 0, inner_shift(root))], 10 ** 6  # inside: depth of the off-screen row being read
     try:
-        owner = root if root.get_role_name() == "application" else root.get_application()
-        gtk4 = (owner.get_toolkit_version() or "").startswith("4.") and (owner.get_toolkit_name() or "").upper() == "GTK"
-    except (GLib.Error, AttributeError):
+        gtk4 = is_gtk4(root)
+    except (GLib.Error, AttributeError, ToolError):
         gtk4 = True
     while stack and seen < max_nodes and time.time() < end:
-        node, depth = stack.pop()
+        node, depth, shift = stack.pop()
         if depth <= inside:
             inside = 10 ** 6
         try:
@@ -1083,12 +1236,18 @@ def elements(root, max_nodes=2500, seconds=5.0, stop=None, hidden_rows=False):
                 seen += 1
                 role, st, box = node.get_role_name(), node.get_state_set(), None
                 top = role in ("application", "frame", "window", "dialog", "alert")
-                if not gtk4 and not top and not st.contains(ST.SHOWING):
+                if not gtk4 and not top and not st.contains(ST.SHOWING) and not (hidden_rows and st.contains(ST.VISIBLE)):
                     continue
                 comp = node.get_component_iface()
+                if not comp and role in FOLDED:
+                    continue  # not on the screen: LibreOffice says that all it holds is showing
+                if role == "root pane":
+                    shift = pane_shift(node)
+                elif shift != (0, 0) and drawn_by_gtk(node):
+                    shift = 0, 0
                 if comp and not top:
                     e = comp.get_extents(Atspi.CoordType.WINDOW)
-                    box = (e.x, e.y, e.width, e.height)
+                    box = (e.x + shift[0], e.y + shift[1], e.width, e.height)
                     if hidden_rows and gtk4 and role == "table row" and box[3] <= 1:
                         inside = depth
                     if box[0] < -10000 or (gtk4 and box[2] <= 1 and box[3] <= 1 and inside > depth):
@@ -1101,10 +1260,12 @@ def elements(root, max_nodes=2500, seconds=5.0, stop=None, hidden_rows=False):
                         name = name or "password"
                     elif not name and role in TEXT_ROLES:  # unnamed field: show what it holds
                         try:
-                            name = " ".join(Atspi.Text.get_text(node, 0, 60).split())
+                            name = text_in(node, 60)
                         except GLib.Error:
                             pass
                         name = name or "unnamed field"
+                    elif not name and role == "paragraph" and not node.get_child_count():  # of a document being written
+                        name = text_in(node, 200)
                     if name or role in USEFUL:
                         out.append(Element(node, role, name.strip(), box, st, depth))
                         if stop and stop(out[-1]):
@@ -1113,7 +1274,7 @@ def elements(root, max_nodes=2500, seconds=5.0, stop=None, hidden_rows=False):
                     continue
             # First to last: recent libatspi versions shift their list when it is read backwards.
             kids = [node.get_child_at_index(i) for i in range(min(node.get_child_count(), 200 if gtk4 else 800))]
-            stack += [(c, depth + 1) for c in reversed(kids) if c]
+            stack += [(c, depth + 1, shift) for c in reversed(kids) if c]
         except GLib.Error:
             continue
     return out
@@ -1164,28 +1325,75 @@ def t_find(a):
 
 
 def window_of(node):
+    """The window that holds node. Qt gives some another role: they are what an application holds."""
     while node and node.get_role_name() not in ("frame", "window", "dialog", "alert", "file chooser"):
-        node = node.get_parent()
+        parent = node.get_parent()
+        if parent and parent.get_role_name() == "application":
+            break
+        node = parent
     return node
 
 
+def is_gtk4(node):
+    owner = owner_of(node)
+    return (owner.get_toolkit_version() or "").startswith("4.") and (owner.get_toolkit_name() or "").upper() == "GTK"
+
+
 def content_box(win):
-    """Box of what the window really draws: GTK 3 counts its shadow in the window size."""
-    box, stack = [10 ** 9, 10 ** 9, -1, -1], [(win, 0)]
+    """Box of what the window really draws, from what it holds: GTK 3 counts its shadow in the window size."""
+    box, stack = [10 ** 9, 10 ** 9, -1, -1], [(win, 0, (0, 0))]
     while stack:
-        n, depth = stack.pop()
+        n, depth, shift = stack.pop()
+        if n.get_role_name() in ("scroll pane", "viewport"):
+            continue  # what it holds may be much larger than the window
         for i in range(min(n.get_child_count(), 40)):
             c = n.get_child_at_index(i)
             if not c:
                 continue
-            comp = c.get_component_iface()
+            comp, move = c.get_component_iface(), pane_shift(c) if c.get_role_name() == "root pane" else shift
             if comp:
                 e = comp.get_extents(Atspi.CoordType.WINDOW)
+                x, y = e.x + move[0], e.y + move[1]
                 if e.width > 1 and e.height > 1 and e.x > -10000:
-                    box = [min(box[0], e.x), min(box[1], e.y), max(box[2], e.x + e.width), max(box[3], e.y + e.height)]
+                    box = [min(box[0], x), min(box[1], y), max(box[2], x + e.width), max(box[3], y + e.height)]
             if depth < 3:
-                stack.append((c, depth + 1))
+                stack.append((c, depth + 1, move))
     return box if box[2] > 0 else None
+
+
+def x_origin(win):
+    """The same for an application that uses X11: the X server knows the place of its windows, and so does it."""
+    pid, comp = win.get_process_id(), win.get_component_iface()
+    mine = [w["box"] for w in X.windows() if w["pid"] == pid and not w["min"]]
+    if not mine or not comp:
+        return None
+    s, w = comp.get_extents(Atspi.CoordType.SCREEN), comp.get_extents(Atspi.CoordType.WINDOW)
+    if any(abs(s.x - x) <= 60 and abs(s.y - y) <= 80 and abs(s.width - width) <= 80 and abs(s.height - height) <= 120 for x, y, width, height in mine):
+        return s.x - w.x, s.y - w.y
+    return None
+
+
+def large_boxes(win, box, most=4):
+    """The largest areas a window is made of. Chromium counts its shadow in the size of the window,
+    but the sides of what it holds still show in an image."""
+    (_x, _y, w, h), found, queue, n = box, [], [(win, 0)], 0
+    while queue and n < 250:
+        node, depth = queue.pop(0)
+        for i in range(min(node.get_child_count(), 30)):
+            c = node.get_child_at_index(i)
+            if not c or not c.get_component_iface():
+                continue
+            n += 1
+            b = raw_box(c)
+            if b != box and b not in found and b[2] >= w / 2 and b[3] >= h / 2:
+                found.append(b)
+            if depth < 9 and c.get_role_name() not in ("document web", "scroll pane", "viewport"):
+                queue.append((c, depth + 1))
+    return [[x, y, x + w, y + h] for x, y, w, h in sorted(found, key=lambda b: -b[2] * b[3])[:most]]
+
+
+_places = {}  # window -> (box, place) where it was seen last
+_sides = {}   # window -> half of the screen it was given
 
 
 def window_origin(win):
@@ -1195,38 +1403,173 @@ def window_origin(win):
     screen image for the one place where all four borders of that size line up."""
     if KDE:
         return kde_origin(win) if win else None
-    box = content_box(win) if np is not None and win else None
-    if not box:
+    known = x_origin(win) if win else None
+    if known:
+        return known
+    if np is None or not win:
         return None
-    img, pad = desk().frame(), 14
-    w, h, W, H = box[2] - box[0], box[3] - box[1], img.width, img.height
-    if w > W or h > H or w < 80 or h < 60:
-        return None
-    px = np.asarray(img).astype(np.int16)
-    gx, gy = np.zeros((H, W + 1), np.int32), np.zeros((H + 1, W), np.int32)
-    gx[:, 1:W] = np.abs(px[:, 1:] - px[:, :-1]).max(2) > 3
-    gy[1:H] = np.abs(px[1:] - px[:-1]).max(2) > 3
-    gx[:, 0] = gx[:, W] = 1  # a maximized window touches the screen borders
-    gy[0] = gy[H] = 1
-    cx = np.vstack([np.zeros((1, W + 1), np.int32), np.cumsum(gx, 0)])
-    cy = np.hstack([np.zeros((H + 1, 1), np.int32), np.cumsum(gy, 1)])
-    ys, xs = np.arange(H - h + 1), np.arange(W - w + 1)
-    col = (cx[ys + h - pad] - cx[ys + pad]) / (h - 2 * pad)
-    row = (cy[:, xs + w - pad] - cy[:, xs + pad]) / (w - 2 * pad)
-    sides = np.stack([col[:, xs], col[:, xs + w], row[ys], row[ys + h]])
-    score = sides.sum(0)
-    y, x = (int(v) for v in np.unravel_index(score.argmax(), score.shape))
-    best = float(score[y, x])
-    worst = float(sides[:, y, x].min())
-    score[max(0, y - 4):y + 5, max(0, x - 4):x + 5] = 0
-    if worst < 0.7 or best - float(score.max()) < 0.4:
-        return None
-    return x - box[0], y - box[1]
+    owner, (x, y, w, h) = owner_of(win), raw_box(win)
+    borders, key = Borders(desk().frame()), place_key(win, w, h)
+    last, side = _places.get(key), _sides.get(key)
+    if last and borders.at(*last):
+        return last[1]
+    whole, content = lambda: [[x, y, x + w, y + h]], lambda: [content_box(win)]
+    kinds = [content, whole] if (owner.get_toolkit_name() or "").upper() == "GTK" and not is_gtk4(win) else [whole, content]  # GTK 3 counts its shadow
+    seen = []
+    for boxes in (*kinds, lambda: large_boxes(win, (x, y, w, h))):
+        for box in boxes():
+            place = (side and borders.find(box, side) or borders.find(box)) if box else None
+            if place:
+                _places[key] = box, place
+                return place
+            if box and list(box) not in seen:
+                seen.append(list(box))
+    _places.pop(key, None)
+    return borders.agree(seen)
+
+
+def place_key(win, w, h):
+    return win.get_process_id(), win.get_index_in_parent(), w, h
+
+
+def settled_origin(win):
+    """The same for a window that has just come to the front: it may still be moving, or something may still be over it."""
+    for wait in (0, 0.25, 0.5) if not KDE else (0,):
+        time.sleep(wait)
+        origin = window_origin(win)
+        if origin:
+            return origin
+    return None
+
+
+class Borders:
+    """Straight borders of a screen image, to find something whose exact size is known."""
+    PAD = 14  # corners are often rounded
+
+    def __init__(self, img):
+        self.W, self.H, px = img.width, img.height, np.asarray(img).astype(np.int16)
+        gx, gy = np.zeros((self.H, self.W + 1), np.int32), np.zeros((self.H + 1, self.W), np.int32)
+        gx[:, 1:self.W] = np.abs(px[:, 1:] - px[:, :-1]).max(2) > 3
+        gy[1:self.H] = np.abs(px[1:] - px[:-1]).max(2) > 3
+        gx[:, 0] = gx[:, self.W] = 1  # a maximized window touches the screen borders
+        gy[0] = gy[self.H] = 1
+        self.cx = np.vstack([np.zeros((1, self.W + 1), np.int32), np.cumsum(gx, 0)])
+        self.cy = np.hstack([np.zeros((self.H + 1, 1), np.int32), np.cumsum(gy, 1)])
+
+    def sides(self, w, h, ys, xs):
+        """How much of the left, right, top and bottom side of a w x h box is a border, for each place."""
+        pad = self.PAD
+        col = (self.cx[ys + h - pad] - self.cx[ys + pad]) / (h - 2 * pad)
+        row = (self.cy[:, xs + w - pad] - self.cy[:, xs + pad]) / (w - 2 * pad)
+        return np.stack([col[:, xs], col[:, xs + w], row[ys], row[ys + h]])
+
+    def fits(self, w, h):
+        return 80 <= w <= self.W and 60 <= h <= self.H
+
+    def at(self, box, place):
+        """Is box still at this place?"""
+        w, h, x, y = box[2] - box[0], box[3] - box[1], place[0] + box[0], place[1] + box[1]
+        return self.fits(w, h) and 0 <= x <= self.W - w and 0 <= y <= self.H - h and self.sides(w, h, np.array([y]), np.array([x])).min() >= 0.7
+
+    def find(self, box, side=None):
+        """Where (0, 0) is when the four sides of box are borders, or None if not certain.
+        side: the half of the screen it was given; the window in the other half may have the same size."""
+        w, h = box[2] - box[0], box[3] - box[1]
+        if not self.fits(w, h):
+            return None
+        sides = self.sides(w, h, np.arange(self.H - h + 1), np.arange(self.W - w + 1))
+        score = sides.sum(0)
+        if side:
+            middle = np.arange(score.shape[1]) + w / 2
+            score[:, middle > self.W * 0.55 if side == "left" else middle < self.W * 0.45] = 0
+        y, x = (int(v) for v in np.unravel_index(score.argmax(), score.shape))
+        best, worst = float(score[y, x]), float(sides[:, y, x].min())
+        score[max(0, y - 4):y + 5, max(0, x - 4):x + 5] = 0
+        sure = 0.2 if worst >= 0.97 else 0.4  # four perfect sides are hardly ever there by chance
+        if worst < 0.7 or best - float(score.max()) < sure:
+            return None
+        return x - box[0], y - box[1]
+
+    def agree(self, boxes):
+        """The same from several boxes of one window together: something over a side, or another window with
+        sides at the same places, weighs less."""
+        boxes = [b for b in boxes if b and self.fits(b[2] - b[0], b[3] - b[1])]
+        if len(boxes) < 2:
+            return None
+        x0, x1 = max(-b[0] for b in boxes), min(self.W - b[2] for b in boxes)  # where (0, 0) can be
+        y0, y1 = max(-b[1] for b in boxes), min(self.H - b[3] for b in boxes)
+        if x0 > x1 or y0 > y1:
+            return None
+        ys, xs = np.arange(y0, y1 + 1), np.arange(x0, x1 + 1)
+        score = sum(self.sides(b[2] - b[0], b[3] - b[1], ys + b[1], xs + b[0]).sum(0) for b in boxes)
+        y, x = (int(v) for v in np.unravel_index(score.argmax(), score.shape))
+        best = float(score[y, x])
+        score[max(0, y - 4):y + 5, max(0, x - 4):x + 5] = 0
+        if best < 2.8 * len(boxes) or best - float(score.max()) < 0.8:
+            return None
+        return x + x0, y + y0
+
+
+TOPS = ("frame", "window", "dialog", "alert", "file chooser", "application")
+
+
+def raw_box(node):
+    e = node.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+    return e.x, e.y, e.width, e.height
+
+
+def pane_below(top, depth=6):
+    """The root pane of a window and what holds it, reached from the window."""
+    level = [top]
+    for _ in range(depth):
+        below = []
+        for node in level:
+            for i in range(min(node.get_child_count(), 20)):
+                c = node.get_child_at_index(i)
+                role = c.get_role_name() if c else None
+                if role == "root pane":
+                    return c, node
+                if role in ("panel", "filler", "viewport", "scroll pane"):
+                    below.append(c)
+        level = below
+    return None, None
+
+
+def pane_shift(pane):
+    """LibreOffice gives places inside its own drawing area instead of the window: how far to move them.
+    What holds this area is as large and has its place in the window. It is looked for from the window:
+    seen from the text, the area does not always know what holds it."""
+    top = window_of(pane)
+    if not top or not top.get_component_iface() or raw_box(top)[2] <= 1:  # Java says nothing of its windows
+        return 0, 0
+    pane, holder = pane_below(top)
+    if not pane or not holder.get_component_iface():
+        return 0, 0
+    (x, y, w, h), (ax, ay, aw, ah) = raw_box(pane), raw_box(holder)
+    return (ax - x, ay - y) if abs(w - aw) <= 1 and abs(h - ah) <= 1 else (0, 0)
+
+
+def drawn_by_gtk(node):
+    """In LibreOffice, a field of GTK's own, whose place is the right one, or something LibreOffice draws itself?"""
+    return (node.get_attributes() or {}).get("toolkit") == "gtk"
+
+
+def inner_shift(node):
+    """The same for any element: (0, 0) outside LibreOffice."""
+    if node and node.get_role_name() not in TOPS and drawn_by_gtk(node):
+        return 0, 0
+    for _ in range(60):
+        if not node or node.get_role_name() in TOPS:
+            break
+        if node.get_role_name() == "root pane":
+            return pane_shift(node)
+        node = node.get_parent()
+    return 0, 0
 
 
 def box_of(node):
-    e = node.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
-    return e.x, e.y, e.width, e.height
+    (x, y, w, h), (dx, dy) = raw_box(node), inner_shift(node)
+    return x + dx, y + dy, w, h
 
 
 def viewport_of(node):
@@ -1306,6 +1649,17 @@ def is_recycling(row):
     return bool(p) and row.get_role_name() == "table row" and p.get_role_name() == "list"
 
 
+def reveal(node):
+    """Ask the application to scroll to node: browsers and recent toolkits can."""
+    try:
+        if node.get_component_iface().scroll_to(Atspi.ScrollType.ANYWHERE):
+            time.sleep(0.4)
+            return True
+    except (GLib.Error, AttributeError):
+        pass
+    return False
+
+
 def show_fully(node, origin):
     """Scroll until node is entirely visible; returns its box, or None.
 
@@ -1367,6 +1721,10 @@ def show_fully(node, origin):
     return None
 
 
+HOLDERS = ("panel", "filler", "section", "landmark", "tool bar", "scroll pane", "viewport", "split pane", "root pane", "list", "table", "tree",
+           "form", "grouping", "document web", "document frame", "document text")
+
+
 def click_action(node):
     act = node.get_action_iface()
     if act:
@@ -1403,6 +1761,18 @@ def cycle_to(app):
     return False
 
 
+def x_do(w, act):
+    """An action on this very X11 window; True once it is done."""
+    X.act(w["id"], act)
+    for _ in range(12):
+        time.sleep(0.08)
+        now = next((k for k in X.windows() if k["id"] == w["id"]), None)
+        if now is None or (now["min"] if act == "minimize" else now["on"] and act != "close"):
+            time.sleep(0.15)
+            return True
+    return False
+
+
 def bring_forward(app):
     """Give the keyboard focus to a window of app; True if it has it."""
     if KDE:
@@ -1421,6 +1791,9 @@ def bring_forward(app):
             if w and w[0] == app:
                 return True
         return False
+    x = x_window(app)
+    if x and x_do(x, "focus"):
+        return True
     for attempt in range(2):  # another window may take the focus back while it is being moved
         if cycle_to(app):
             return True
@@ -1483,12 +1856,28 @@ def t_click_element(a):
     return out
 
 
-def click_named(a):
+def window_over(root):
+    """The window in front, if it is another one of the same application: a question it asks, most of the time."""
+    try:
+        top = find_root("")[0]
+        return top if top != root and owner_of(top) == owner_of(root) else None
+    except (ToolError, GLib.Error, AttributeError):
+        return None
+
+
+def click_named(a, root=None):
     d = desk()
     d.ensure()
-    root, shell = find_root(a.get("app") or "")
-    owner = root if root.get_role_name() == "application" else root.get_application()
-    app = owner.get_name()
+    top = None
+    if root:
+        shell = False
+    else:
+        root, shell = find_root(a.get("app") or "")
+        top = window_over(root) if a.get("app") and not shell else None
+        if top and top.get_state_set().contains(Atspi.StateType.MODAL):  # nothing else of this application answers
+            root, top = top, None
+    owner = owner_of(root)
+    app = app_name(owner)
     if KDE and not shell:
         app = next((k["app"] for k in kde_windows() if k["pid"] == owner.get_process_id()), app)
     if norm(app).startswith("claude"):
@@ -1496,7 +1885,8 @@ def click_named(a):
     menu_open = KDE and not shell and any(k["popup"] and k["pid"] == owner.get_process_id() for k in kde_windows(True))
     exact = lambda e: (not menu_open or "menu item" in e.role) and e.role != "label" and bool(matches([e], a["name"], a.get("role") or "")[0]) and norm(e.name) == norm(a["name"])
     found, best = matches([e for e in elements(root, stop=exact) if e.name], a["name"], a.get("role") or "")
-    if not found:  # rows scrolled out of view
+    away = not found
+    if away:  # scrolled out of view
         found, best = matches([e for e in elements(root, stop=exact, hidden_rows=True) if e.name], a["name"], a.get("role") or "")
     if KDE and not shell and not menu_open and (not found or best) and norm(a.get("role")) in ("", "menu item"):
         item = closed_menu_item(root, a["name"])
@@ -1523,6 +1913,10 @@ def click_named(a):
     if menu_open:
         solid = [e for e in solid if "menu item" in e.role] or solid
     if not solid:
+        if top:
+            return click_named(a, top)
+        if (owner.get_toolkit_name() or "") == "Chromium" and len(elements(root, 400)) < 3:
+            raise ToolError(f"{app} was started without describing its pages. Use screenshot and click; or, if the user agrees, close it and start it again with open_application.")
         raise ToolError(f"No element named '{a['name']}' in {app}. Use find_elements to see the names, or screenshot.")
     if best == 2 and len(solid) > 1:
         raise ToolError("Several elements match, be more precise: " + "; ".join(e.describe() for e in solid[:12]))
@@ -1561,10 +1955,13 @@ def click_named(a):
         role = node.get_role_name()
         if role in ("frame", "window", "dialog", "application"):
             break
+        if role == "document web" and node is not e.node:
+            break  # the page around it is not what was asked for
         if role in TEXT_ROLES or (role in ROW_ROLES and node.get_state_set().contains(Atspi.StateType.FOCUSABLE)):
             row = node
             break
-        hit = click_action(node) if role != "label" else None
+        # a panel may say that it can be pressed and do nothing, and what holds the page is not what was asked for
+        hit = click_action(node) if role not in ("label", "panel") and (node is e.node or role not in HOLDERS) else None
         if hit:
             break
         node = node.get_parent()
@@ -1584,11 +1981,13 @@ def click_named(a):
                 d.move(sx / d.scale, d.pos[1] / d.scale)
             return pointer(sx, sy)
     if not in_menu and (w > 1 or (not KDE and is_recycling(row_of(e.node)))):
-        origin = window_origin(window_of(e.node))
+        origin = settled_origin(window_of(e.node))
         if origin:
             if d.scale is None:
                 d.to_stream(0, 0)
             try:
+                if away:
+                    reveal(e.node)
                 place = show_fully(e.node, origin)
                 if not place:
                     raise ToolError(f"Nothing was clicked: the position of {e.describe()} is uncertain. Use screenshot and click.")
@@ -1641,10 +2040,12 @@ def t_wait_for(a):
 
 def wm_key(act):
     """Do a window action on the window in front, with the shortcut GNOME has for it."""
-    key, default = {"close": ("close", "alt+F4"), "minimize": ("minimize", "super+h"),
-                    "maximize": ("maximize", "super+Up"), "restore": ("unmaximize", "super+Down")}[act]
+    owner, key, default = {
+        "close": ("desktop.wm", "close", "alt+F4"), "minimize": ("desktop.wm", "minimize", "super+h"),
+        "maximize": ("desktop.wm", "maximize", "super+Up"), "restore": ("desktop.wm", "unmaximize", "super+Down"),
+        "left": ("mutter", "toggle-tiled-left", "super+Left"), "right": ("mutter", "toggle-tiled-right", "super+Right")}[act]
     try:
-        for accel in Gio.Settings.new("org.gnome.desktop.wm.keybindings").get_strv(key):
+        for accel in Gio.Settings.new(f"org.gnome.{owner}.keybindings").get_strv(key):
             combo = accel.replace("<Primary>", "ctrl+").replace("<Control>", "ctrl+").replace("<", "").replace(">", "+")
             if combo:
                 return press(combo)
@@ -1653,10 +2054,31 @@ def wm_key(act):
     press(default)
 
 
-WINDOW_ACTIONS = ("focus", "close", "minimize", "maximize", "restore") + (("left", "right") if KDE else ())
+def half(side):
+    """Give the window in front one half of the screen. The same shortcut undoes it: the window is then less tall."""
+    def height():
+        try:
+            return raw_box(find_root("")[0])[3]
+        except (ToolError, GLib.Error, AttributeError):
+            return 0
+    before = height()
+    wm_key(side)
+    time.sleep(0.5)
+    if 0 < height() < before:
+        wm_key(side)
+        time.sleep(0.5)
+    try:
+        win = find_root("")[0]
+        _sides[place_key(win, *raw_box(win)[2:])] = side
+    except (ToolError, GLib.Error, AttributeError):
+        pass
+
+
+WINDOW_ACTIONS = ("focus", "close", "minimize", "maximize", "restore", "left", "right")
 
 
 def t_window(a):
+    CARET.corners.clear()
     act, want = norm(a.get("action") or "focus"), norm(a.get("window") or a.get("app") or a.get("name") or "")
     if act not in WINDOW_ACTIONS:
         raise ToolError("action must be " + ", ".join(WINDOW_ACTIONS) + ".")
@@ -1674,6 +2096,19 @@ def t_window(a):
     if len({(w[0], w[1]) for w in hits}) > 1 and act == "close":
         raise ToolError("Several windows match, give the exact title: " + "; ".join(f"{n} - {t}" for n, t, _ in hits))
     app, title, _ = hits[0]
+    x = x_window(app, title)
+    if x and act in ("left", "right"):  # only the desktop has them
+        if not x_do(x, "focus"):
+            raise ToolError(f"Could not bring {app} forward.")
+        half(act)
+        return [text("Done." + focus_note())]
+    if x:
+        if x_do(x, act):
+            time.sleep(0.3)  # the animation of GNOME
+            return [text(("Closed." if act == "close" else "Done.") + focus_note() + (names_hint() if act == "focus" else ""))]
+        if act == "close":
+            return [text("Asked to close, but the window is still there: it may be asking for confirmation. Look before going on." + focus_note())]
+        raise ToolError(f"Could not {act} {app}.")
     if not bring_forward(app):
         raise ToolError(f"Could not bring {app} forward.")
     if sum(1 for w in windows() if w[0] == app) > 1:
@@ -1689,6 +2124,9 @@ def t_window(a):
         raise ToolError(f"{app} lost the focus, nothing was done.")
     if act == "focus":
         return [text("Done." + focus_note() + names_hint())]
+    if act in ("left", "right"):
+        half(act)
+        return [text("Done." + focus_note())]
     count = len(windows())
     wm_key(act)
     time.sleep(0.6)
@@ -1786,11 +2224,11 @@ def keymap():
     return out
 
 
-SHIFT, ALTGR = 42, 100  # evdev codes
+SHIFT, ALTGR, BACKSPACE = 42, 100, 14  # evdev codes
 
 
-def keycode(code, down):
-    desk().rcall("NotifyKeyboardKeycode", "(ub)", (code, down))
+def keycode(code, down, wait=True):
+    desk().rcall("NotifyKeyboardKeycode", "(ub)", (code, down), wait=wait)
 
 
 def caps_on():
@@ -1839,9 +2277,12 @@ def press(combo):
             time.sleep(0.008)
 
 
-def jpeg(img):
+ZOOM = ZoomView()
+
+
+def jpeg(img, quality=QUALITY):
     b = io.BytesIO()
-    img.save(b, "JPEG", quality=QUALITY)
+    img.save(b, "JPEG", quality=quality)
     return {"type": "image", "data": base64.b64encode(b.getvalue()).decode(), "mimeType": "image/jpeg"}
 
 
@@ -1883,8 +2324,10 @@ def t_zoom(a):
     if box[2] <= box[0] or box[3] <= box[1]:
         raise ToolError("region is outside the screen.")
     img = img.crop(box)
-    img.thumbnail((1600, 1600))
-    return [jpeg(img), text("Zoomed view. Click coordinates still refer to the full screenshot.")]
+    img = img.resize(ZOOM.larger(*img.size), Image.BICUBIC)
+    ZOOM.shown([v / d.scale for v in box], img.size)
+    return [jpeg(img, max(QUALITY, 85)), text(f"Zoomed view, {img.width}x{img.height}. To act on something seen in it, give its pixels in this image with in_zoom=true. "
+                                              "Without in_zoom, coordinates are pixels of the full screenshot.")]
 
 
 def t_click(a):
@@ -1921,6 +2364,7 @@ def t_move(a):
 
 def t_drag(a):
     d = desk()
+    CARET.corners.clear()  # it may move a window
     x0, y0, x1, y1 = a["from_x"], a["from_y"], a["to_x"], a["to_y"]
     d.move(x0, y0)
     time.sleep(0.05)
@@ -1951,31 +2395,404 @@ def t_scroll(a):
     return [text("Scrolled.")]
 
 
-def type_keys(s):
-    """Type with real key codes; False if the layout lacks a character."""
+class Caret:
+    """Follows the text being written: applications say when their insertion point moves, and where it is.
+
+    It moves the cursor of the agent, and tells whether the application really got every letter: a window that
+    takes the keyboard for an instant, or a desktop that is too busy, makes some vanish."""
+    EVENT = "object:text-caret-moved"
+    PATIENCE = 0.7   # longest wait for an application to show the last keys
+    AT_FIRST = 0.12  # the same as long as it has not said anything: many never do
+    BLIND = ("password text", "terminal")  # they may show something else, or nothing on purpose
+
+    def __init__(self):
+        self.listener = self.app = None
+        self.asked = 0.0    # when an application was asked for a place, until it answers
+        self.corners = {}   # where windows were a moment ago: {window: (size, place, when)}
+        self.talk = set()   # applications that have said where their insertion point is
+        self.forget()
+
+    def forget(self):
+        self.last = None    # (text element, position) of the insertion point, as the application said it last
+        self.mark = None    # the same, up to where the text is known to be right
+        self.sent = 0       # letters sent since then
+        self.node = self.window = self.origin = None
+        self.shift, self.inner, self.told, self.note = (0, 0), None, None, ""
+        self.blind = False  # is it useless to look whether the text is there?
+
+    def start(self, app):
+        """Before writing in an application."""
+        self.forget()
+        self.app = app
+        self.listen()
+        try:
+            pump()
+            self.last = field_in_use() or self.last
+            self.blind = bool(self.last) and self.last[0].get_role_name() in self.BLIND
+        except (GLib.Error, AttributeError, ToolError):
+            pass
+        self.arrive()
+
+    def arrive(self):
+        """Bring the cursor to the field that has the keyboard, before anything is written there."""
+        if not COORD.drawing():
+            return
+        try:
+            place = self.place()
+        except (GLib.Error, AttributeError, ToolError):
+            return
+        if place:
+            COORD.glide(*place)
+
+    def listen(self):
+        try:
+            self.listener = Atspi.EventListener.new(self._moved)
+            self.listener.register(self.EVENT)
+            pump()
+        except (GLib.Error, TypeError) as e:
+            self.listener = None
+            log("the insertion point cannot be followed:", e)
+
+    def stop(self):
+        """After writing: what the user writes then is none of our business, and would pile up unread."""
+        listener, self.listener = self.listener, None
+        if listener:
+            try:
+                listener.deregister(self.EVENT)
+                pump()
+            except GLib.Error as e:
+                log("still following the insertion point:", e)
+
+    def _moved(self, event):
+        self.last = event.source, event.detail1
+        self.talk.add(self.app)
+
+    # ---- the cursor
+    def look(self):
+        """Put the cursor of the agent where the text has got to. The application answers when it can: meanwhile, the
+        writing goes on."""
+        if not self.listener or not COORD.drawing():
+            return
+        try:
+            pump()
+            if not self.last or self.last == self.told or time.monotonic() < self.asked + 1:
+                return
+            (node, at), self.told = self.last, self.last
+            if node != self.node or not at:
+                place = self.place()
+                if place:
+                    COORD.publish(*place)
+            elif self.origin:
+                self.asked = time.monotonic()
+                a11y_bus().call(node.app.bus_name, node.path, "org.a11y.atspi.Text", "GetCharacterExtents", GLib.Variant("(iu)", (at - 1, 1)),
+                                None, Gio.DBusCallFlags.NO_AUTO_START, 1000, None, self._answered, node)
+        except (GLib.Error, AttributeError, ToolError):
+            pass
+
+    def _answered(self, bus, result, node):
+        self.asked = 0.0
+        try:
+            x, y, w, h = bus.call_finish(result).unpack()
+        except (GLib.Error, ValueError):
+            return
+        if self.listener and node == self.node and self.origin and h > 1 and x > -10000:
+            COORD.publish(self.origin[0] + self.shift[0] + x + w, self.origin[1] + self.shift[1] + y + h / 2)
+
+    def rest(self, sure=False):
+        """At the end of a text, put the cursor of the agent at its very end, even if the application is late.
+        sure: it has already shown the whole text"""
+        if not self.listener or not COORD.drawing():
+            return
+        place, before = None, None
+        for wait in (0, 0.05, 0.1, 0.15, 0.2, 0.3):
+            time.sleep(wait)
+            try:
+                pump()
+                if not self.last:
+                    return
+                if not sure:  # what it said last may be about an earlier letter
+                    self.last = self.last[0], Atspi.Text.get_caret_offset(self.last[0])
+                place = self.place() or place
+            except (GLib.Error, AttributeError, ToolError):
+                continue
+            if place and (sure or self.last == before):
+                break
+            before = self.last
+        if place:
+            COORD.publish(*place)
+
+    def corner(self, window):
+        """Place of a window. One found a moment ago will do: it is for a drawing, not for a click."""
+        size, last = raw_box(window)[2:], self.corners.pop(window, None)
+        if not last or last[0] != size or time.monotonic() - last[2] > 10:
+            origin = window_origin(window)
+            if not origin:
+                return None
+            last = size, origin, time.monotonic()
+        self.corners = {**dict(list(self.corners.items())[-3:]), window: last}
+        return last[1]
+
+    def place(self):
+        """Screen position of the insertion point, or None."""
+        if not self.last:
+            return None
+        node, at = self.last
+        if node != self.node:  # another paragraph, or another field
+            self.node, window = node, window_of(node)
+            if window != self.window:
+                self.window, self.inner = window, None
+                self.origin = self.corner(window) if window else None
+            if not self.origin or drawn_by_gtk(node):
+                self.shift = 0, 0
+            else:  # the same for all that LibreOffice draws in this window
+                self.shift = self.inner = self.inner or inner_shift(node)
+        if not self.origin:
+            return None
+        for i in (at - 1, at):  # after the last character; there may be none yet
+            if i < 0:
+                continue
+            r = Atspi.Text.get_character_extents(node, i, Atspi.CoordType.WINDOW)
+            if r.height > 1 and r.x > -10000:
+                dx, dy = self.shift
+                return self.origin[0] + r.x + dx + (r.width if i < at else 0), self.origin[1] + r.y + dy + r.height / 2
+        if at:
+            return None
+        b = node.get_component_iface().get_extents(Atspi.CoordType.WINDOW)  # nothing is written yet: where the line begins
+        return (self.origin[0] + b.x + self.shift[0], self.origin[1] + b.y + self.shift[1] + min(b.height, 40) / 2) if b.height > 1 else None
+
+    # ---- the text
+    def read(self, start, end):
+        """Text of the element being written in, or None if it says nothing useful."""
+        node = self.last[0]
+        if node.get_role_name() in self.BLIND:
+            return None
+        shows = Atspi.Text.get_text(node, max(0, start), end)
+        # emoji count double for some applications, and an object in the text is not a character
+        return None if any(ord(c) > 0xFFFF or c == "\ufffc" for c in shows) else shows.replace("\u00a0", " ")
+
+    def until(self, seen, patience):
+        """Wait until seen() is true. False if it is not in time."""
+        end = time.monotonic() + patience
+        while self.listener:
+            try:
+                pump()
+                if seen():
+                    return True
+            except (GLib.Error, AttributeError):
+                return False
+            if time.monotonic() >= end:
+                return False
+            time.sleep(0.003)
+        return False
+
+    def patience(self):
+        return self.PATIENCE if self.app in self.talk else self.AT_FIRST
+
+    def begins(self, letter, heard):
+        """Wait for the first letter of a line, which tells where the line begins. False if it never came.
+        heard: what the application had said last before that letter."""
+        def seen():
+            return self.last != heard and self.read(self.last[1] - 1, self.last[1]) == letter
+        self.mark, there = None, self.until(seen, self.patience())
+        if not there and self.last == heard and self.app in self.talk:  # it may only be busy
+            try:
+                if heard:
+                    Atspi.Text.get_caret_offset(heard[0])  # it answers once it has done what came before
+            except GLib.Error:
+                pass
+            there = self.until(seen, 0.5)
+        if there:
+            self.mark, self.sent = (self.last[0], self.last[1] - 1), 1
+        return self.last != heard or self.app not in self.talk
+
+    def settle(self):
+        """Wait until the application has the letters sent so far. An input method hands them over a little later:
+        with Shift pressed or released meanwhile, it would count for the wrong letter."""
+        if self.mark:
+            there = self.mark[0], self.mark[1] + self.sent
+            self.until(lambda: self.last == there, 0.3)
+        else:
+            time.sleep(0.015)
+
+    def shown(self, said, erased=False):
+        """What the application shows since the mark, if that is not `said`; None if it is, or if nothing is known.
+        erased: what came after `said` must be gone."""
+        if not self.mark:
+            return None
+        (node, at), there = self.mark, (self.mark[0], self.mark[1] + len(said))
+        soon = time.monotonic() + 0.2
+
+        def seen():  # a field that completes what is typed has its insertion point further
+            return (self.last == there or not erased and time.monotonic() > soon) and self.read(at, there[1]) == said
+        if self.until(seen, self.patience()):
+            self.mark, self.sent = there, 0
+            return None
+        try:
+            if self.last[0] == node:
+                self.last = node, Atspi.Text.get_caret_offset(node)  # what it said last may be late
+                return self.read(at, self.last[1])
+        except (GLib.Error, AttributeError):
+            pass
+        self.mark = None  # it is somewhere else by now
+        return None
+
+    def differs(self, shows, said):
+        """Keep for the answer that the application shows something else."""
+        self.mark, self.sent = self.last, 0
+        if not self.note:
+            self.note = f" Check it: the application shows {shows[-80:]!r} where {said[-80:]!r} was written."
+
+
+CARET = Caret()
+
+
+_a11y = None
+
+
+def a11y_bus():
+    """A connection of our own to the applications, for questions that nobody waits for."""
+    global _a11y
+    if _a11y is None:
+        address = desk().bus.call_sync("org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus", "GetAddress", None, None, Gio.DBusCallFlags.NONE, 3000, None).unpack()[0]
+        kind = Gio.DBusConnectionFlags
+        _a11y = Gio.DBusConnection.new_for_address_sync(address, kind.AUTHENTICATION_CLIENT | kind.MESSAGE_BUS_CONNECTION, None, None)
+        _a11y.set_exit_on_close(False)
+    return _a11y
+
+
+FOCUSED = collections.deque(maxlen=8)  # what got the keyboard lately
+
+
+def got_keyboard(event):
+    if event.detail1:
+        FOCUSED.append(event.source)
+
+
+def field_in_use():
+    """(element, position) of the insertion point of the window in front, or None."""
+    win = find_root("")[0]
+    for node in reversed(list(FOCUSED)):  # applications say when a field gets the keyboard
+        try:
+            if node.get_text_iface() and node.get_state_set().contains(Atspi.StateType.FOCUSED) and window_of(node) == win:
+                return node, Atspi.Text.get_caret_offset(node)
+        except GLib.Error:
+            pass  # it is gone
+    ask = win.get_collection_iface()  # nothing was heard yet: one question, to which Qt and GTK 4 have no answer
+    if not ask:
+        return None
+    states = Atspi.StateSet.new([])
+    states.add(Atspi.StateType.FOCUSED)
+    every, any_ = Atspi.CollectionMatchType.ALL, Atspi.CollectionMatchType.ANY
+    rule = Atspi.MatchRule.new(states, every, {}, every, [], any_, [], every, False)
+    for node in reversed(ask.get_matches(rule, Atspi.CollectionSortOrder.CANONICAL, 4, True) or []):
+        if node.get_text_iface() and (node.get_role_name() == "terminal" or node.get_state_set().contains(Atspi.StateType.EDITABLE)):
+            at = Atspi.Text.get_caret_offset(node)
+            return (node, at) if at >= 0 else None
+    return None
+
+
+def still_in(front, done, total):
+    """Stop a long text if another application came in front: the rest must not go there."""
+    w = active_window()
+    if front and w and w[0] != front[0]:
+        raise ToolError(f"{w[0]} came in front of {front[0]} while writing: stopped after about {done} of {total} characters. "
+                        "Look at the screen before going on")
+
+
+def keys_of(s):
+    """Key codes and levels to type a text, or None if the layout lacks a character."""
     km = keymap()
     caps = caps_on()
-    keys = [for_char(km.get({"\n": 0xFF0D, "\t": 0xFF09}.get(c) or Gdk.unicode_to_keyval(ord(c))), c, caps) for c in s]
-    if None not in keys:
-        held = []
-        try:
-            for code, level in keys:
-                want = mods_for(level)
-                if want != held:
-                    for m in held:
-                        keycode(m, False)
-                    held = []
-                    for m in want:
-                        keycode(m, True)
-                        held.append(m)
-                keycode(code, True)
-                keycode(code, False)
-                time.sleep(0.006)
-        finally:
+    keys = [for_char(km.get({"\n": 0xFF0D, "\t": 0xFF09, "\b": 0xFF08}.get(c) or Gdk.unicode_to_keyval(ord(c))), c, caps) for c in s]
+    return None if None in keys else keys
+
+
+def type_keys(keys):
+    """Type with real key codes."""
+    held, wait = [], not CARET.mark  # no need to wait after each key if what the application got is checked
+
+    def hold(want):
+        if want != held:
+            CARET.settle()
             for m in held:
                 keycode(m, False)
-        return True
-    return False
+            held.clear()
+            for m in want:
+                keycode(m, True)
+                held.append(m)
+            time.sleep(0.01)
+    try:
+        for code, level in keys:
+            hold(mods_for(level))
+            keycode(code, True, wait)
+            keycode(code, False, wait)
+            CARET.sent += -1 if code == BACKSPACE else 1
+            time.sleep(0.006)
+            CARET.look()
+        hold([])
+    finally:
+        for m in held:
+            keycode(m, False)
+
+
+def is_part_of(short, whole):
+    """Is short what remains of whole when some letters are missing?"""
+    rest = iter(whole)
+    return len(short) < len(whole) and all(c in rest for c in short)
+
+
+STEP = 16   # letters typed before looking whether the application got them
+
+
+def type_line(line, keys, guard, end=None):
+    """Type one line, a few letters at a time, and type again what did not reach the application.
+    guard(n, now): is it still in front, with n letters done?  end: where the line before it ended"""
+    for at in range(0, len(line), STEP):
+        said, some = line[at:at + STEP].replace("\u00a0", " "), keys[at:at + STEP]
+        guard(at)
+        if not at and not CARET.blind:  # the first letter alone
+            heard = CARET.last
+            type_keys(some[:1])
+            if not CARET.begins(said[0], heard):
+                guard(at, now=True)
+                type_keys(some[:1])
+                CARET.begins(said[0], heard)
+            # (after an empty line, some applications go on with the same paragraph, further down)
+            if end and end[1] > 0 and CARET.mark == end and end[0].get_state_set().contains(Atspi.StateType.MULTI_LINE):
+                CARET.differs("no line break", "a line break")
+            some = some[1:]
+        type_keys(some)
+        some = keys[at:at + STEP]
+        for _ in range(5):
+            shows = CARET.shown(said)
+            if shows is None or not is_part_of(shows, said):
+                break
+            log(f"{len(said) - len(shows)} letters did not reach the application: typed again")
+            guard(at, now=True)
+            same = len(os.path.commonprefix((shows, said)))
+            type_keys(keys_of("\b" * (len(shows) - same)))
+            if CARET.shown(said[:same], erased=True) is None:
+                said, some = said[same:], some[same:]
+                type_keys(some)
+        if shows is not None:
+            CARET.differs(shows, said)
+
+
+LONG = 220  # characters written before checking again that the text goes to the right place
+
+
+def pieces(s, size=LONG):
+    """A long text in several parts, cut before a line break, or else after a space: it is seen being written."""
+    out, rest = [], s
+    while len(rest) > size * 1.5:
+        cut = rest.rfind("\n", 1, size + 1)
+        if cut < 1:
+            cut = rest.rfind(" ", 1, size) + 1
+        if cut < 1:
+            break
+        out.append(rest[:cut])
+        rest = rest[cut:]
+    return out + [rest]
 
 
 def t_type(a):
@@ -1983,13 +2800,73 @@ def t_type(a):
     d.ensure()
     guard_self()
     s = s.replace("\r\n", "\n")
-    if type_keys(s):
-        return [text(f"Typed {len(s)} characters." + focus_note())]
+    front = active_window()
+    CARET.start(front and front[0])
+    try:
+        how = write(s, d, a.get("in_terminal"), front)
+        if s.endswith("\n") and CARET.last and not CARET.blind:  # the keyboard may go to another field
+            wrote = CARET.last[0]
+            CARET.until(lambda: not FOCUSED or FOCUSED[-1] != wrote, 0.25)
+    finally:
+        CARET.stop()
+    lost = "" if front or CARET.last else " Check it: no window seemed to have the keyboard."
+    return [text(how + CARET.note + lost + focus_note())]
+
+
+def write(s, d, in_terminal, front):
+    """Write a text in the field in use; says how it was done."""
+    body = s.rstrip("\n")
+    keys, end, done, checked = keys_of(body), keys_of(s[len(body):]) or [], 0, 0
+
+    def guard(n=0, now=False):
+        nonlocal checked
+        if now or done + n >= checked + LONG:
+            still_in(front, done + n, len(s))
+            checked = done + n
+    if keys is not None:
+        before = None
+        for line in body.split("\n"):
+            type_line(line, keys[done:done + len(line)], guard, before)
+            sure = CARET.mark is not None and CARET.mark == CARET.last
+            before, CARET.mark, done = CARET.last, None, done + len(line)
+            type_keys(keys[done:done + 1])  # the line break, if there is one
+            done += 1
+        CARET.rest(sure)
+        type_keys(end)
+        return f"Typed {len(s)} characters."
     # Characters the keyboard layout lacks (accents, emoji) go through the clipboard.
-    d.clip_set(s)
-    press("ctrl+shift+v" if a.get("in_terminal") else "ctrl+v")
-    time.sleep(0.3)
-    return [text(f"Pasted {len(s)} characters through the clipboard." + focus_note())]
+    for part in [body] if in_terminal else pieces(body):
+        guard()
+        paste(part, d, in_terminal)
+        done += len(part)
+        CARET.rest()
+    type_keys(end)  # typed: LibreOffice drops a final line break that is pasted, and a terminal waits for Enter
+    return f"Pasted {len(s)} characters through the clipboard."
+
+
+def paste(part, d, in_terminal):
+    """Paste a text; a second time if the keys did not reach the application."""
+    line = part.rsplit("\n", 1)[-1].replace("\u00a0", " ")
+    d.clip_set(part)
+    for more in (True, False):
+        heard = CARET.last
+        press("ctrl+shift+v" if in_terminal else "ctrl+v")
+        taken = not KDE and d.served.wait(1.5)  # KDE keeps the clipboard itself and does not tell when it is read
+        talks = CARET.app in CARET.talk and not CARET.blind
+        if CARET.until(lambda: CARET.last != heard, 2.0 if talks else 0.3):
+            break
+        if taken or not more or KDE and not talks:
+            return
+        log("nothing was pasted: once more")
+
+    def there():
+        shows = CARET.read(CARET.last[1] - len(line), CARET.last[1])
+        return shows is None or shows.endswith(line) or bool(shows) and line.endswith(shows)
+    if line and not CARET.until(there, CARET.PATIENCE):
+        try:
+            CARET.differs(CARET.read(CARET.last[1] - len(line), CARET.last[1]) or "nothing", line)
+        except (GLib.Error, AttributeError):
+            pass
 
 
 def t_key(a):
@@ -1997,11 +2874,17 @@ def t_key(a):
     desk().ensure()
     combo = [KEYS.get(p.strip().lower(), p.strip()).lower() for p in a["keys"].split("+")]
     switching = combo in (["super_l"], ["alt_l", "tab"], ["alt_l", "shift_l", "tab"], ["super_l", "tab"], ["alt_l", "grave"])
+    if "super_l" in combo or "alt_l" in combo:
+        CARET.corners.clear()  # it may move a window
     if not switching:
         guard_self()  # alt+F4 and the like must not hit the Claude window either
+        CARET.forget()
+        CARET.arrive()
     for _ in range(max(1, min(50, int(a.get("repeat", 1))))):
         press(a["keys"])
     time.sleep(0.15)
+    if CARET.origin and not switching:
+        CARET.arrive()
     return [text("Pressed." + focus_note())]
 
 
@@ -2051,6 +2934,31 @@ def detached(argv):
                      stderr=subprocess.DEVNULL, start_new_session=True, cwd=os.path.expanduser("~"))
 
 
+CHROMIUM = re.compile(r"(?:^|/)(?:google-chrome|chrome|chromium|brave|microsoft-edge|msedge|vivaldi|opera|thorium|ungoogled)[^/]*$")
+CHROMIUM_FILES = ("chrome_100_percent.pak", "v8_context_snapshot.bin", "resources/app.asar")
+
+
+def is_chromium(argv):
+    """True for browsers made from Chromium and for Electron applications."""
+    exe = shutil.which(argv[0]) if argv else None
+    if not exe:
+        return False
+    real = os.path.realpath(exe)
+    return any(CHROMIUM.search(v) for v in (exe, real)) or any(os.path.exists(os.path.join(os.path.dirname(real), f)) for f in CHROMIUM_FILES)
+
+
+def launch(info):
+    """Start an application from its menu entry."""
+    argv = []
+    try:  # without the places for files: %U, %f...
+        argv = [v for v in shlex.split(info.get_commandline() or "") if not re.fullmatch(r"%[a-zA-Z]|@@u?", v)]
+    except ValueError:
+        pass
+    if is_chromium(argv):  # else they say nothing of their pages, and nothing can be clicked by name
+        return detached(argv + ["--force-renderer-accessibility"])
+    detached(["gtk-launch", info.get_id()] if shutil.which("gtk-launch") else ["gio", "launch", info.get_filename()])
+
+
 def t_open_app(a):
     a["name"] = a.get("name") or a.get("application") or ""
     q = a["name"].lower().strip()
@@ -2074,8 +2982,8 @@ def t_open_app(a):
     keys = [k for k in (squeeze(title), squeeze(stem)) if len(k) > 2]
     start = windows()
     before, front = {(n, t) for n, t, _ in start}, active_window()
-    detached(["gtk-launch", hit.get_id()] if shutil.which("gtk-launch") else ["gio", "launch", hit.get_filename()])
-    end, seen_at, app = time.time() + 12, None, None
+    launch(hit)
+    end, seen_at, app, asked = time.time() + 12, None, None, 0
     while time.time() < end:
         time.sleep(0.2)
         now = windows()
@@ -2087,14 +2995,14 @@ def t_open_app(a):
             on = next((w for w in now if w[2]), None)
             if on and on[0] == app and (new or more or on != front or time.time() - seen_at > 1):
                 return [text(f"Launched {title}." + focus_note() + names_hint())]
-            if time.time() - seen_at > 0.8:  # GNOME opened it without giving it the focus
+            if time.time() - max(seen_at, asked) > 0.8:  # GNOME opened it without giving it the focus
+                asked = time.time() + 1
                 try:
                     desk().ensure()
                     if bring_forward(app):
                         return [text(f"Launched {title}." + focus_note() + names_hint())]
                 except ToolError as e:
                     return [text(f"Launched {title}, but could not bring it forward: {e}")]
-                break
     if app:
         return [text(f"Launched {title}, but it is not in front. Try window with action focus." + focus_note())]
     return [text(f"Launched {title}, but no window was seen yet. Use wait_for or screenshot." + focus_note())]
@@ -2192,7 +3100,7 @@ def t_batch(a):
         if name not in TOOLS or name in ("batch", "run_command"):
             raise ToolError(f"Action {n}: tool '{name}' cannot be used in a batch.")
         try:
-            res = TOOLS[name][0](coerce(TOOLS[name], act.get("arguments") or {}))
+            res = TOOLS[name][0](ZOOM.plain(name, coerce(TOOLS[name], act.get("arguments") or {})))
         except Exception as e:
             raise ToolError(f"Action {n} ({name}) failed, earlier ones were done: {e}")
         if name in ("zoom", "clipboard_read", "list_apps", "list_windows", "find_elements", "wait_for"):
@@ -2213,7 +3121,7 @@ TOOLS = {
     "inspect": (t_inspect, "Screenshot plus the list of clickable elements of the foreground application "
                            "in a single call: image + text description of what can be clicked. "
                            "Use it to see the screen and decide the next action without a round trip.", {}, [], True, False),
-    "zoom": (t_zoom, "Full-resolution view of a region [x0,y0,x1,y1], to read small text.", {"region": {"type": "array", "items": N}}, ["region"], True, False),
+    "zoom": (t_zoom, "Enlarged view of a region [x0,y0,x1,y1] of the screenshot, to read small text, or to aim exactly at something without a name: click it then with in_zoom=true.", {"region": {"type": "array", "items": N}}, ["region"], True, False),
     "click": (t_click, "Click at x,y, only for things without a visible name; otherwise use click_element, which is exact. button: left, right or middle; clicks: 1 to 3; modifiers: ctrl, shift, alt, super.",
               {**XY, "button": S, "clicks": I, "modifiers": {"type": "array", "items": S}}, ["x", "y"], False, True),
     "move_mouse": (t_move, "Move the pointer.", XY, ["x", "y"], False, True),
@@ -2236,7 +3144,7 @@ TOOLS = {
                       {"name": {"type": "string", "description": "Text shown on the element. Not a CSS selector."}, "role": S, "app": S, "double": B, "selector": {"type": "string", "description": "Same as name."}}, [], False, True),
     "wait_for": (t_wait_for, "Wait until an element (name) or a window (window) appears, or disappears with gone=true. Use it after an action that takes time, instead of repeated screenshots. timeout in seconds, 60 at most.",
                  {"name": S, "window": S, "role": S, "app": S, "gone": B, "timeout": N}, [], True, True),
-    "window": (t_window, "Act on an open window: action " + ", ".join(WINDOW_ACTIONS) + (" (left and right: half of the screen)" if KDE else "") + ". window: its title or application name. Use this to close a window, for example {\"window\": \"Files\", \"action\": \"close\"}.",
+    "window": (t_window, "Act on an open window: action " + ", ".join(WINDOW_ACTIONS) + " (left and right: half of the screen, so that two windows show side by side)" + ". window: its title or application name. Use this to close a window, for example {\"window\": \"Files\", \"action\": \"close\"}.",
                {"action": S, "window": S, "app": {"type": "string", "description": "Same as window."}}, [], False, True),
     "open_application": (t_open_app, "Open a desktop application on the user's computer by name (for example Terminal, Files, Firefox) and bring it forward.", {"name": S, "application": {"type": "string", "description": "Same as name."}}, [], False, True),
     "open_url": (t_open_url, "Open a web address in the default browser.", {"url": S}, ["url"], False, True),
@@ -2270,7 +3178,7 @@ INSTRUCTIONS = (
 
 def tool_list():
     return [{"name": n, "description": d,
-             "inputSchema": {"type": "object", "properties": {**p, **(AFTER if after else {})}, "required": r},
+             "inputSchema": {"type": "object", "properties": {**p, **(ZOOM.PROP if n in ZOOM.TOOLS else {}), **(AFTER if after else {})}, "required": r},
              "annotations": {"readOnlyHint": ro, "destructiveHint": not ro}}
             for n, (_f, d, p, r, ro, after) in TOOLS.items()]
 
@@ -2306,6 +3214,10 @@ def call_tool(name, args):
     missing = [r for r in spec[3] if r not in args]
     if missing:
         raise ToolError("Missing: " + ", ".join(missing))
+    try:
+        args = ZOOM.plain(name, args)
+    except ValueError as e:
+        raise ToolError(str(e)) from None
     out = spec[0](args)
     if spec[5] and name != "batch" and args.get("screenshot_after"):
         time.sleep(SETTLE)
@@ -2314,15 +3226,20 @@ def call_tool(name, args):
 
 
 def save_view():
-    return _target
+    return _target, ZOOM.view
 
 
 def restore_view(view):
     global _target
-    _target = view
+    _target, ZOOM.view = view
 
 
-COORD = Coordinator(save_view, restore_view)
+def locate(name, _args):
+    """The pointer, in the pixels of the stream. The place of an action is published while it is done."""
+    return _desk.pos if name is None and _desk else None
+
+
+COORD = Coordinator(save_view, restore_view, locate, follows=True)
 
 
 def handle(m):
@@ -2346,19 +3263,77 @@ def handle(m):
     raise LookupError(meth)
 
 
-def enable_accessibility():
-    """Qt applications only describe their interface when the session says someone is listening."""
-    try:
-        Gio.bus_get_sync(Gio.BusType.SESSION, None).call_sync(
-            "org.a11y.Bus", "/org/a11y/bus", "org.freedesktop.DBus.Properties", "Set",
-            GLib.Variant("(ssv)", ("org.a11y.Status", "IsEnabled", GLib.Variant("b", True))), None, 0, 3000, None)
-    except GLib.Error as e:
-        log("accessibility not enabled:", e)
+class Listening:
+    """Qt applications and browsers only describe their interface when the session says someone is
+    listening, and most look once, when they start. Recent systems say so as long as a program listens
+    to something. Older ones remember what they are told (toolkit-accessibility): it is put back as it
+    was when the last server ends."""
+    WAS_OFF, MINE = "accessibility.was-off", "accessibility.on"
+    # The first hardly ever happens: it is only there to listen. The second tells which field gets the keyboard.
+    EVENTS = "object:announcement", "object:state-changed:focused"
+
+    def __init__(self, folder):
+        self.folder, self.mine, self.ear = folder, os.path.join(folder, f"{self.MINE}.{os.getpid()}"), None
+
+    @staticmethod
+    def status(value=None, name="IsEnabled"):
+        """Read it, or change it."""
+        call = lambda how, sig, args: Gio.bus_get_sync(Gio.BusType.SESSION, None).call_sync(
+            "org.a11y.Bus", "/org/a11y/bus", "org.freedesktop.DBus.Properties", how, GLib.Variant(sig, args), None, 0, 3000, None)
+        if value is None:
+            return call("Get", "(ss)", ("org.a11y.Status", name)).unpack()[0]
+        call("Set", "(ssv)", ("org.a11y.Status", name, GLib.Variant("b", value)))
+
+    def others(self):
+        """Is another server still using it? Those that were killed are forgotten."""
+        found = False
+        for path in glob.glob(os.path.join(self.folder, self.MINE + ".*")):
+            if path != self.mine and os.path.exists("/proc/" + path.rsplit(".", 1)[-1]):
+                found = True
+            elif path != self.mine:
+                os.unlink(path)
+        return found
+
+    def start(self):
+        if os.environ.get("BOLOKONI_ACCESSIBILITY", "on").lower() in ("off", "0", "no"):
+            return
+        try:
+            os.makedirs(self.folder, mode=0o700, exist_ok=True)
+            with file_lock(os.path.join(self.folder, "accessibility.lock"), 5):
+                was = self.status()
+                self.ear = Atspi.EventListener.new(lambda event: got_keyboard(event) if "focused" in event.type else None)
+                for kind in self.EVENTS:
+                    self.ear.register(kind)
+                end = time.monotonic() + 0.3
+                while not was and not self.status() and time.monotonic() < end:
+                    time.sleep(0.02)
+                if not self.status():
+                    touch(os.path.join(self.folder, self.WAS_OFF))
+                    self.status(True)
+                touch(self.mine)
+        except (GLib.Error, OSError) as e:  # TimeoutError included
+            log("accessibility not enabled:", e)
+
+    def stop(self):
+        try:
+            with file_lock(os.path.join(self.folder, "accessibility.lock"), 5):
+                if os.path.exists(self.mine):
+                    os.unlink(self.mine)
+                    before = os.path.join(self.folder, self.WAS_OFF)
+                    if os.path.exists(before) and not self.others():
+                        if not self.status(name="ScreenReaderEnabled"):
+                            self.status(False)
+                        os.unlink(before)
+                for kind in self.EVENTS if self.ear else ():
+                    self.ear.deregister(kind)
+        except (GLib.Error, OSError) as e:
+            log("accessibility left on:", e)
 
 
 def main():
-    if KDE:
-        enable_accessibility()
+    listening = Listening(COORD.folder)
+    listening.start()
+    signal.signal(signal.SIGTERM, lambda *_a: sys.exit(0))  # so that what follows the loop is done
     try:
         for line in sys.stdin:
             if not line.strip():
@@ -2376,6 +3351,7 @@ def main():
                 r["error"] = {"code": -32601, "message": f"Method not found: {e}"}
             print(json.dumps(r), flush=True)
     finally:
+        listening.stop()
         if _desk:
             _desk.close()
 

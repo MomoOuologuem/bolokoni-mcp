@@ -1,5 +1,6 @@
-"""macOS: a breathing green border while Bolokoni uses the screen, and with several
-agents a named, coloured cursor for each, with what it is doing.
+"""A breathing green border while Bolokoni uses the screen, and with several agents a
+named, coloured cursor for each, with what it is doing. Drawn here on macOS, by
+overlay_linux.py on Linux and by overlay_windows.py on Windows.
 
 Runs as its own small process, started by agents.Coordinator, because the server
 spends its time waiting on standard input. It only reads the shared state and draws:
@@ -12,6 +13,7 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import sys
 import time
 from ctypes import c_bool, c_char_p, c_double, c_float, c_int, c_long, c_uint32, c_ulong, c_void_p
 
@@ -67,6 +69,16 @@ def follow(agents, folder):
             a["at"] = [x, y]
             return True
     return False
+
+
+def read_screen(folder):
+    """(width, height) of the image that positions refer to, when the server gives it, or None."""
+    try:
+        with open(os.path.join(folder, "agents.json"), encoding="utf-8") as f:
+            w, h = json.load(f)["screen"]
+        return (w, h) if w > 0 and h > 0 else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def pill(agents, lang="en"):
@@ -304,7 +316,14 @@ def is_users_esc(code, sender):
 def main(folder, at_least=2):
     try:
         with file_lock(os.path.join(folder, "overlay.lock"), 0.5):  # one overlay for all servers
-            _run(folder, at_least)
+            if sys.platform == "darwin":
+                _run(folder, at_least)
+            else:
+                if sys.platform == "win32":
+                    from .overlay_windows import run
+                else:
+                    from .overlay_linux import run
+                run(folder, at_least)
     except TimeoutError:
         pass
 

@@ -37,7 +37,8 @@ def norm(v: str | None) -> str:
     """Fold accents, case and whitespace: 'Save As…' -> 'save as'."""
     v = unicodedata.normalize("NFKD", v or "")
     v = v.replace("\u2019", "'").replace("\u2018", "'")  # l\u2019onglet, as French interfaces write it
-    folded = " ".join("".join(c for c in v if not unicodedata.combining(c)).lower().split())
+    # nor accents, nor signs that are not seen: some titles have them in the middle of a word
+    folded = " ".join("".join(c for c in v if not unicodedata.combining(c) and unicodedata.category(c) != "Cf").lower().split())
     folded = folded.rstrip(". ")
     return folded or v
 
@@ -99,3 +100,40 @@ def site(url: str) -> str:
     """Host of a web address, without www."""
     host = (urlsplit(url or "").hostname or "").lower()
     return host[4:] if host.startswith("www.") else host
+
+
+class ZoomView:
+    """The last zoomed image: what is seen in it can be pointed at with its own pixels.
+
+    An application that does not describe its interface (a game, a drawing) is only known by
+    its image. In an enlarged one, an error of a few pixels is less than one on the screen."""
+    TOOLS = frozenset({"click", "move_mouse", "drag", "scroll"})
+    PROP = {"in_zoom": {"type": "boolean", "description": "The coordinates are pixels of the last zoom image"}}
+    SIDE, MOST = 1280, 8.0  # of an enlarged image, and how much larger it may be
+
+    def __init__(self):
+        self.view = None  # (x0, y0, x1, y1) in pixels of the screenshot, (width, height) of the image
+
+    def shown(self, box, size):
+        self.view = tuple(float(v) for v in box), tuple(size)
+
+    def larger(self, w, h):
+        """Size to give to a region of w x h pixels."""
+        f = min(self.MOST, self.SIDE / max(w, h))
+        return max(1, round(w * f)), max(1, round(h * f))
+
+    def plain(self, name, args):
+        """The same call, with pixels of the screenshot."""
+        if name not in self.TOOLS or str(args.get("in_zoom", "")).strip().lower() not in ("true", "1", "yes"):
+            return args
+        if not self.view:
+            raise ValueError("in_zoom needs a zoom first")
+        (x0, y0, x1, y1), (w, h) = self.view
+        out = {k: v for k, v in args.items() if k != "in_zoom"}
+        for key in ("x", "from_x", "to_x", "y", "from_y", "to_y"):
+            if out.get(key) is not None:
+                v, (low, high, size) = float(out[key]), (x0, x1, w) if key.endswith("x") else (y0, y1, h)
+                if not 0 <= v <= size:
+                    raise ValueError(f"{key}={v:g} is outside the zoom image, which is {w}x{h}")
+                out[key] = low + v * (high - low) / size
+        return out
