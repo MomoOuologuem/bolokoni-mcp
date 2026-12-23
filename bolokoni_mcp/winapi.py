@@ -291,9 +291,10 @@ def cursor():
     return p.x, p.y
 
 
-def _to(x, y):
+def _to(x, y, flags=0):
+    """Go to the middle of a real pixel, and do something with a button there in the same event."""
     vx, vy, vw, vh = (user32.GetSystemMetrics(n) for n in (76, 77, 78, 79))  # all the screens
-    return _mouse(0x0001 | 0x8000 | 0x4000, ((x - vx) * 65536 + 32768) // vw, ((y - vy) * 65536 + 32768) // vh)  # the middle of the pixel
+    return _mouse(0x0001 | 0x8000 | 0x4000 | flags, ((x - vx) * 65536 + 32768) // vw, ((y - vy) * 65536 + 32768) // vh)
 
 
 def move(x, y):
@@ -312,7 +313,8 @@ def button(name, down, at=None):
         _down["button " + name] = _mouse(release)
     else:
         _down.pop("button " + name, None)
-    _send(*([_to(*at)] if at and cursor() != tuple(at) else []), _mouse(press if down else release))
+    flags = press if down else release
+    _send(_to(*at, flags) if at and cursor() != tuple(at) else _mouse(flags))
 
 
 def wheel(amount, sideways=False):
