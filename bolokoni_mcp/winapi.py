@@ -985,7 +985,7 @@ class Automation:
     LIMIT = 6000  # elements of a window
 
     def __init__(self):
-        self.root, self.asked = None, set()
+        self.root, self.asked, self.awake = None, set(), set()  # awake: processes of LibreOffice that have answered
 
     def start(self):
         if self.root:
@@ -1017,23 +1017,38 @@ class Automation:
             oleaut32.VariantClear(byref(v))
 
     def ready(self, hwnd):
-        """LibreOffice takes a moment to start, and a window that is asked about too early is never described afterwards."""
+        """May this window be asked what it holds? LibreOffice only learns to describe itself at the first question, and a window
+        that was not finished by then stays silent for good. So the first one waits until it has its title and answers at once for a while."""
         if hwnd in self.asked or not class_of(hwnd).startswith("SAL"):
-            return
-        end, answer = time.monotonic() + 4, c_size_t()
+            return True
+        pid, answer, end, busy = _pid(hwnd), c_size_t(), time.monotonic() + 8, time.monotonic()
+        while pid not in self.awake:
+            began = time.monotonic()
+            if not user32.IsWindow(hwnd) or began > end:
+                return False
+            quick = user32.SendMessageTimeoutW(hwnd, 0, 0, 0, 2, 1000, byref(answer)) and time.monotonic() - began < 0.05
+            if not quick or not _words(user32.InternalGetWindowText, root_owner(hwnd) or hwnd):
+                busy = time.monotonic()
+            elif time.monotonic() - busy > 0.6:
+                break
+            time.sleep(0.02)
+        self.asked.add(hwnd)
+        end = time.monotonic() + 2
         while time.monotonic() < end:
             if user32.SendMessageTimeoutW(hwnd, 0x3D, 0, 0xFFFFFFFC, 2, 1000, byref(answer)) and answer.value:
                 given = P()
                 if oleacc.ObjectFromLresult(answer.value, byref(GUID("618736E0-3C3D-11CF-810C-00AA00389B71")), 0, byref(given)) >= 0 and given.value:
                     Com(given.value)  # let go of it at once
-                self.asked.add(hwnd)
-                return
+                self.awake.add(pid)
+                break
             time.sleep(0.05)
+        return True
 
     def elements(self, hwnd):
         """Everything a window describes."""
         root = self.start()
-        self.ready(hwnd)
+        if not self.ready(hwnd):
+            raise RuntimeError(f"{(window(hwnd) or {'app': 'the application'})['app']} is still starting. Try again in a moment")
         end = time.monotonic() + 4
         while True:
             try:
@@ -1181,7 +1196,8 @@ class Automation:
     def _writing(self):
         """(field that has the keyboard, its text or None)."""
         root = self.start()
-        self.ready(foreground())
+        if not self.ready(foreground()):
+            return None, None
         node = root.get(8)
         if not node or node.number(35):  # a password
             return node, None

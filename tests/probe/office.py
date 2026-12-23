@@ -77,29 +77,41 @@ def start(n, how, load, app="--writer"):
         hwnd = next((h for h in frames() if h not in before), None)
         time.sleep(0.005)
     seen = time.monotonic()
-    if not hwnd:
-        say(f"#{n} {how} no window")
-        return
-    line = [f"#{n} {how:7} {'busy' if load else 'calm'} window after {seen - t0:4.1f} s, {w.window(hwnd)['title'][:12]!r}"]
-    if how == "at once":        # what Bolokoni did at first
-        line.append(f"uia {count(hwnd)}")
-    if how == "quiet":
-        line.append(f"busy up to {quiet(hwnd, 0.5)} s, quiet at +{time.monotonic() - seen:.1f}")
-    if how == "late":
-        time.sleep(4)
-    asked, answers = time.monotonic(), []
-    while time.monotonic() - asked < 12:
-        got = client(hwnd)
-        if not answers or answers[-1][0] != (got > 0 or got):
-            answers.append([got > 0 or got, round(time.monotonic() - seen, 2)])
-        if got > 0:
-            break
-        time.sleep(0.05)
-    line.append(f"object {answers}")
-    line.append(f"uia {count(hwnd)}")
-    say(" | ".join(line), repr(w.window(hwnd)["title"]))
-    good = lambda: isinstance(count(hwnd)[0], int) and count(hwnd)[0] > 20
-    if not good():
+    line = f"#{n} {app[2:]:6} {how:9} {'busy' if load else 'calm'} window after {seen - t0:4.1f} s"
+    good = lambda: isinstance(count(hwnd)[0], int) and count(hwnd)[0] > 100
+    if how == "bolokoni":
+        t = time.monotonic()
+        try:
+            got = len(w.UI.elements(hwnd))
+        except RuntimeError as e:
+            got = str(e)
+        say(line, f"| {got} elements in {time.monotonic() - t:.2f} s, {'GOOD' if good() else 'WRONG ' + str(count(hwnd))}", repr(w.window(hwnd)["title"].encode("ascii", "replace")))
+        for _ in range(3):  # the tip of the day may be in front
+            key(0x1B)
+        w.bring_forward(hwnd)
+        time.sleep(0.5)
+        for keys in ((0x12, 0x46), (0x11, 0x4F)):  # alt+F, ctrl+O
+            for k in keys:
+                u.keybd_event(k, 0, 0, 0)
+            for k in reversed(keys):
+                u.keybd_event(k, 0, 2, 0)
+            end = time.monotonic() + 3
+            while time.monotonic() < end and not w.popups(hwnd) and w.in_use(hwnd) == hwnd:
+                time.sleep(0.02)
+            for h in w.popups(hwnd) or [w.in_use(hwnd)]:
+                t = time.monotonic()
+                try:
+                    got = [e.name for e in w.UI.elements(h)]
+                except RuntimeError as e:
+                    got = [str(e)]
+                say(f"      {'alt+F' if keys[0] == 0x12 else 'ctrl+O'}: {w.class_of(h)} {len(got)} elements in {time.monotonic() - t:.2f} s: {', '.join(got[:5])}".encode("ascii", "replace").decode())
+            key(0x1B)
+            key(0x1B)
+            time.sleep(0.3)
+    else:
+        say(line, f"| asked at once: {count(hwnd)}")
+        time.sleep(3)
+
         def other():
             u.ShowWindowAsync(hwnd, 6)
             time.sleep(0.7)
@@ -109,8 +121,7 @@ def start(n, how, load, app="--writer"):
             u.ShowWindowAsync(hwnd, 0)
             time.sleep(0.5)
             u.ShowWindowAsync(hwnd, 5)
-        for name, act in (("waiting 3 s", lambda: time.sleep(3)), ("root object", lambda: u.SendMessageTimeoutW(hwnd, 0x3D, 0, 0xFFFFFFE7, 2, 1000, byref(c_size_t()))),
-                          ("Escape", lambda: key(0x1B)), ("F10", lambda: (key(0x79), time.sleep(0.5), key(0x1B))), ("minimized and back", other), ("hidden and shown", away),
+        for name, act in (("waiting", lambda: None), ("Escape", lambda: key(0x1B)), ("F10", lambda: (key(0x79), time.sleep(0.5), key(0x1B))), ("minimized and back", other), ("hidden and shown", away),
                           ("a second window", lambda: subprocess.Popen([SOFFICE, app, "-env:UserInstallation=file:///" + folder.replace("\\", "/")]))):
             u.SetForegroundWindow(hwnd)
             act()
@@ -130,16 +141,15 @@ def start(n, how, load, app="--writer"):
 w.UI.start()
 n = wrong = 0
 while time.monotonic() - BEGAN < float(sys.argv[1]) and wrong < 4:
-    for load in (True, False):
-        for how in ("polled", "quiet", "late", "at once"):
-            if time.monotonic() - BEGAN > float(sys.argv[1]):
-                break
-            n += 1
-            busy = [subprocess.Popen([sys.executable, "-c", "while True: pass"]) for _ in range(2 * os.cpu_count() if load else 0)]
-            try:
-                start(n, how, load)
-            except Exception as e:
-                wrong += 1
-                say(f"#{n} {how}: {e!r}")
-            for p in busy:
-                p.kill()
+    for load, how, app in ((True, "bolokoni", "--writer"), (False, "bolokoni", "--writer"), (True, "bolokoni", "--calc"), (False, "bolokoni", "--calc"), (n > 0 and n < 6, "spoiled", "--writer")):
+        if time.monotonic() - BEGAN > float(sys.argv[1]) or how == "spoiled" and n > 12:
+            continue
+        n += 1
+        busy = [subprocess.Popen([sys.executable, "-c", "while True: pass"]) for _ in range(2 * os.cpu_count() if load else 0)]
+        try:
+            start(n, how, load, app)
+        except Exception as e:
+            wrong += 1
+            say(f"#{n} {how}: {e!r}")
+        for p in busy:
+            p.kill()
