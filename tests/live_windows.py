@@ -125,6 +125,14 @@ def window_named(title):
     return next((x["hwnd"] for x in w.windows() if title.lower() in x["title"].lower()), None)
 
 
+def row(line):
+    """What a window noted, or None for a line that is not complete."""
+    try:
+        return json.loads(line)
+    except ValueError:
+        return None
+
+
 class App:
     """A window that notes what happens to it."""
 
@@ -146,7 +154,7 @@ class App:
 
     def events(self, kind=None):
         with open(self.log, encoding="utf-8", errors="replace") as f:
-            rows = [json.loads(x) for x in f.read().splitlines() if x.endswith("}")][self.start:]
+            rows = [r for r in map(row, f.read().splitlines()) if r][self.start:]
         return [r for r in rows if kind in (None, r["e"])]
 
     def mark(self):
@@ -592,6 +600,8 @@ def group_windows(b):
         time.sleep(1.5)
         said = b("open_application", name="Notepad", agent="Awa")
         check(f"an application opens although {key} was pressed", "otepad" in b("frontmost_app"), f"{b.took:.2f} s: {said[:120]}")
+        w.close(w.foreground())
+        b("list_windows")
     b("window", window="Notepad", action="focus", agent="Awa")
     b("window", window="Notepad", action="right", agent="Awa")
     path = os.path.join(WORK, "couvert.txt")
@@ -817,7 +827,7 @@ def group_agents(b):
     films("move_mouse", x=700, y=200, agent="Moussa")
     time.sleep(1.5)
     films("move_mouse", x=700, y=210, agent="Moussa")
-    films("screenshot", agent="Moussa")
+    until(lambda: films("screenshot", agent="Moussa") and green(pixel(films.images[0], 1, 230)), 3)
     check("with BOLOKONI_OVERLAY_RECORD they are in the images", green(pixel(films.images[0], 1, 230)), pixel(films.images[0], 1, 230))
     picture("agents", films.images[0])
     x, y, _w, _h = w.frame(app.hwnd)

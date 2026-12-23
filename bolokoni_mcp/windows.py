@@ -304,12 +304,12 @@ def arrive(settled=False):
     """Bring the cursor of the agent to where the next letter goes, when Windows can tell."""
     if not COORD.drawing():
         return
-    at = w.caret()
-    for _ in range(8 if settled else 0):  # an application may tell it a little late
-        nap(0.05)
+    at, still, end = w.caret(), 0, time.monotonic() + 2.5
+    while settled and still < 2 and time.monotonic() < end:  # an application may write, and tell where, a little late
+        nap(0.04)
+        w.answers(w.foreground(), 1.0)
         was, at = at, w.caret()
-        if at == was:
-            break
+        still = still + 1 if at == was else 0
     if at:
         COORD.glide(*at)
 
@@ -342,6 +342,7 @@ def t_type(args):
                 COORD.publish(*at)
             look = time.monotonic() + max(0.12, 4 * (time.monotonic() - began))
     nap(0.06)
+    w.answers(front, 3.0)  # it may have stopped for a moment, for instance to load the letters of another script
     said = "" if text.endswith("\n") else check(text, seen)
     arrive(settled=True)
     return f"Typed {len(text)} characters." + said + note()

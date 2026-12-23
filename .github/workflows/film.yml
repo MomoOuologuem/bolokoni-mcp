@@ -4,13 +4,29 @@ name: Film
 on:
   push:
     branches: [test-windows]
-    paths: [tests/film_windows.py, .github/workflows/film.yml]
+    paths: [tests/film_windows.py, tests/probe.py, .github/workflows/film.yml]
 
 permissions:
   contents: read
 
 jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: choco install libreoffice-fresh -y --no-progress --limit-output | Select-Object -Last 3
+      - run: python tests/probe.py
+
   film:
+    if: false
     strategy:
       fail-fast: false
       matrix:

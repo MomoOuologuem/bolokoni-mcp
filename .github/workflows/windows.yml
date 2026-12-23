@@ -4,7 +4,7 @@ name: Windows
 on:
   push:
     branches: [test-windows]
-    paths: ["bolokoni_mcp/**", "tests/*.py", "!tests/film_windows.py", bolokoni.py, .github/workflows/windows.yml]
+    paths: ["bolokoni_mcp/**", "tests/*.py", "!tests/film_windows.py", "!tests/probe.py", bolokoni.py, .github/workflows/windows.yml]
   workflow_dispatch:
 
 permissions:

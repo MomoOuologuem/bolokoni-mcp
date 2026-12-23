@@ -116,7 +116,7 @@ _declare(user32, {
     "ClientToScreen": (W.BOOL, W.HWND, P), "OpenClipboard": (W.BOOL, W.HWND), "CloseClipboard": (W.BOOL,), "EmptyClipboard": (W.BOOL,),
     "GetClipboardData": (P, c_uint), "SetClipboardData": (P, c_uint, P), "IsClipboardFormatAvailable": (W.BOOL, c_uint),
     "CreateWindowExW": (W.HWND, c_ulong, c_wchar_p, c_wchar_p, c_ulong, c_int, c_int, c_int, c_int, W.HWND, P, P, P), "DestroyWindow": (W.BOOL, W.HWND),
-    "PeekMessageW": (W.BOOL, P, W.HWND, c_uint, c_uint, c_uint), "DispatchMessageW": (c_size_t, P),
+    "SendMessageTimeoutW": (c_size_t, W.HWND, c_uint, W.WPARAM, W.LPARAM, c_uint, c_uint, P), "PeekMessageW": (W.BOOL, P, W.HWND, c_uint, c_uint, c_uint), "DispatchMessageW": (c_size_t, P),
     "OpenInputDesktop": (P, c_ulong, W.BOOL, c_ulong), "CloseDesktop": (W.BOOL, P), "GetUserObjectInformationW": (W.BOOL, P, c_int, P, c_ulong, P)})
 _declare(gdi32, {
     "CreateCompatibleDC": (P, P), "CreateCompatibleBitmap": (P, P, c_int, c_int), "SelectObject": (P, P, P), "DeleteObject": (W.BOOL, P),
@@ -468,6 +468,11 @@ def window_at(x, y):
     """Top window at a real pixel."""
     hwnd = user32.WindowFromPoint(POINT(x, y))
     return user32.GetAncestor(hwnd, 2) if hwnd else None
+
+
+def answers(hwnd, seconds):
+    """Wait until the program of a window answers. False if it does not in this time: it is busy, or hangs."""
+    return bool(hwnd and user32.SendMessageTimeoutW(hwnd, 0, 0, 0, 2, round(seconds * 1000), byref(c_size_t())))
 
 
 def in_use(hwnd):
@@ -945,6 +950,9 @@ class Automation:
                 continue
             e = self._element(node, role, rect)
             if e:
+                if e.away and role == "menu item" and e.box[2] > 1 and e.box[3] > 1:  # .NET says so of nearly all that its open menus hold
+                    menu = window_at(e.box[0] + e.box[2] // 2, e.box[1] + e.box[3] // 2)
+                    e.away = not (menu and menu != hwnd and _pid(menu) == _pid(hwnd))
                 out.append(e)
         return out
 
