@@ -68,70 +68,77 @@ def quiet(hwnd, need, limit=20):
     return round(worst, 2)
 
 
-def start(n, how, load, app="--writer"):
-    before = set(frames())
-    folder = tempfile.mkdtemp()
-    subprocess.Popen([SOFFICE, app, "--norestore", "-env:UserInstallation=file:///" + folder.replace("\\", "/")])
-    t0, hwnd = time.monotonic(), None
-    while time.monotonic() - t0 < 60 and not hwnd:
-        hwnd = next((h for h in frames() if h not in before), None)
-        time.sleep(0.005)
-    seen = time.monotonic()
-    line = f"#{n} {app[2:]:6} {how:9} {'busy' if load else 'calm'} window after {seen - t0:4.1f} s"
-    good = lambda: isinstance(count(hwnd)[0], int) and count(hwnd)[0] > 100
-    if how == "bolokoni":
-        t = time.monotonic()
-        try:
-            got = len(w.UI.elements(hwnd))
-        except RuntimeError as e:
-            got = str(e)
-        say(line, f"| {got} elements in {time.monotonic() - t:.2f} s, {'GOOD' if good() else 'WRONG ' + str(count(hwnd))}", repr(w.window(hwnd)["title"].encode("ascii", "replace")))
-        for _ in range(3):  # the tip of the day may be in front
-            key(0x1B)
-        w.bring_forward(hwnd)
-        time.sleep(0.5)
-        for keys in ((0x12, 0x46), (0x11, 0x4F)):  # alt+F, ctrl+O
-            for k in keys:
-                u.keybd_event(k, 0, 0, 0)
-            for k in reversed(keys):
-                u.keybd_event(k, 0, 2, 0)
-            end = time.monotonic() + 3
-            while time.monotonic() < end and not w.popups(hwnd) and w.in_use(hwnd) == hwnd:
-                time.sleep(0.02)
-            for h in w.popups(hwnd) or [w.in_use(hwnd)]:
-                t = time.monotonic()
-                try:
-                    got = [e.name for e in w.UI.elements(h)]
-                except RuntimeError as e:
-                    got = [str(e)]
-                say(f"      {'alt+F' if keys[0] == 0x12 else 'ctrl+O'}: {w.class_of(h)} {len(got)} elements in {time.monotonic() - t:.2f} s: {', '.join(got[:5])}".encode("ascii", "replace").decode())
-            key(0x1B)
-            key(0x1B)
-            time.sleep(0.3)
-    else:
-        say(line, f"| asked at once: {count(hwnd)}")
-        time.sleep(3)
+KNOWN = {}  # numbers of the processes seen before
 
-        def other():
-            u.ShowWindowAsync(hwnd, 6)
-            time.sleep(0.7)
-            u.ShowWindowAsync(hwnd, 9)
 
-        def away():
-            u.ShowWindowAsync(hwnd, 0)
-            time.sleep(0.5)
-            u.ShowWindowAsync(hwnd, 5)
-        for name, act in (("waiting", lambda: None), ("Escape", lambda: key(0x1B)), ("F10", lambda: (key(0x79), time.sleep(0.5), key(0x1B))), ("minimized and back", other), ("hidden and shown", away),
-                          ("a second window", lambda: subprocess.Popen([SOFFICE, app, "-env:UserInstallation=file:///" + folder.replace("\\", "/")]))):
-            u.SetForegroundWindow(hwnd)
-            act()
-            time.sleep(1.5)
-            say(f"      after {name}: object {client(hwnd)}, uia {count(hwnd)}")
-            if good():
-                break
+def ask(what, hwnd):
+    t = time.monotonic()
+    try:
+        found = w.UI.elements(hwnd)
+    except RuntimeError as e:
+        found = []
+        say(f"      {what}: {e}")
+    took = time.monotonic() - t
+    raw = count(hwnd)[0]
+    say(f"      {what}: {len(found)} elements in {took:.2f} s, {raw} in all, {'GOOD' if isinstance(raw, int) and raw > 100 else 'WRONG'}")
+    return found
+
+
+def number(hwnd):
     pid = ctypes.wintypes.DWORD()
     u.GetWindowThreadProcessId(hwnd, byref(pid))
-    subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid.value)], capture_output=True)
+    return pid.value
+
+
+def new_frame(before, seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        hwnd = next((h for h in frames() if h not in before), None)
+        if hwnd:
+            return hwnd
+        time.sleep(0.005)
+    return None
+
+
+def start(n, load, app):
+    before, began = set(frames()), time.monotonic()
+    folder = tempfile.mkdtemp()
+    subprocess.Popen([SOFFICE, *([app] if app else []), "--norestore", "-env:UserInstallation=file:///" + folder.replace("\\", "/")])
+    hwnd = new_frame(before, 60)
+    pid = number(hwnd)
+    again, KNOWN[pid] = KNOWN.get(pid), n
+    say(f"#{n} {(app or 'home')[2:]:6} {'busy' if load else 'calm'} window after {time.monotonic() - began:4.1f} s, process {pid}" + (f" ALREADY SEEN at #{again}" if again else ""))
+    ask("first question", hwnd)
+    for _ in range(3):  # the tip of the day may be in front
+        key(0x1B)
+    w.bring_forward(hwnd)
+    time.sleep(0.5)
+    if app:
+        for k, up in ((0x12, 0), (0x46, 0), (0x46, 2), (0x12, 2)):  # alt+F
+            u.keybd_event(k, 0, up, 0)
+        end = time.monotonic() + 3
+        while time.monotonic() < end and not w.popups(hwnd):
+            time.sleep(0.02)
+        time.sleep(0.3)
+        t = time.monotonic()
+        menu = [len(w.UI.elements(h)) for h in w.popups(hwnd)]
+        took = time.monotonic() - t
+        t = time.monotonic()
+        lines = [e.name + ("" if not e.away else " (away)") for e in w.UI.elements(hwnd) if e.role == "menu item"]
+        say(f"      menu open: {menu} from itself in {took:.2f} s; from its window in {time.monotonic() - t:.2f} s: {len(lines)}: {', '.join(lines[:60])}".encode("ascii", "replace").decode())
+        key(0x1B)
+        key(0x1B)
+        time.sleep(0.3)
+    before = set(frames())
+    for k, up in ((0x11, 0), (0x4E, 0), (0x4E, 2), (0x11, 2)):  # ctrl+N: another window of the same process, or the same one with a document
+        u.keybd_event(k, 0, up, 0)
+    second = new_frame(before, 6)
+    if second:
+        ask("a second window", second)
+    else:
+        time.sleep(1)
+        ask(f"the same window, now {ascii(w.window(hwnd)['title'])}", hwnd)
+    subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True)
     end = time.monotonic() + 8
     while time.monotonic() < end and u.IsWindow(hwnd):
         time.sleep(0.1)
@@ -140,16 +147,16 @@ def start(n, how, load, app="--writer"):
 
 w.UI.start()
 n = wrong = 0
-while time.monotonic() - BEGAN < float(sys.argv[1]) and wrong < 4:
-    for load, how, app in ((True, "bolokoni", "--writer"), (False, "bolokoni", "--writer"), (True, "bolokoni", "--calc"), (False, "bolokoni", "--calc"), (n > 0 and n < 6, "spoiled", "--writer")):
-        if time.monotonic() - BEGAN > float(sys.argv[1]) or how == "spoiled" and n > 12:
-            continue
+while time.monotonic() - BEGAN < float(sys.argv[1]) and wrong < 3:
+    for load, app in ((True, "--writer"), (False, "--calc"), (True, None), (False, "--writer"), (True, "--calc")):
+        if time.monotonic() - BEGAN > float(sys.argv[1]):
+            break
         n += 1
         busy = [subprocess.Popen([sys.executable, "-c", "while True: pass"]) for _ in range(2 * os.cpu_count() if load else 0)]
         try:
-            start(n, how, load, app)
+            start(n, load, app)
         except Exception as e:
             wrong += 1
-            say(f"#{n} {how}: {e!r}")
+            say(f"#{n} error: {e!r}")
         for p in busy:
             p.kill()

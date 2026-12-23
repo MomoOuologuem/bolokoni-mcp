@@ -985,7 +985,7 @@ class Automation:
     LIMIT = 6000  # elements of a window
 
     def __init__(self):
-        self.root, self.asked, self.awake = None, set(), set()  # awake: processes of LibreOffice that have answered
+        self.root, self.asked, self.awake = None, set(), set()  # awake: windows of LibreOffice that have answered
 
     def start(self):
         if self.root:
@@ -1019,27 +1019,30 @@ class Automation:
     def ready(self, hwnd):
         """May this window be asked what it holds? LibreOffice only learns to describe itself at the first question, and a window
         that was not finished by then stays silent for good. So the first one waits until it has its title and answers at once for a while."""
-        if hwnd in self.asked or not class_of(hwnd).startswith("SAL"):
+        kind, top = class_of(hwnd), root_owner(hwnd) or hwnd
+        if hwnd in self.asked or not kind.startswith("SAL"):
             return True
-        pid, answer, end, busy = _pid(hwnd), c_size_t(), time.monotonic() + 8, time.monotonic()
-        while pid not in self.awake:
+        answer, end, busy = c_size_t(), time.monotonic() + 8, time.monotonic()
+        while top not in self.awake:
             began = time.monotonic()
             if not user32.IsWindow(hwnd) or began > end:
                 return False
             quick = user32.SendMessageTimeoutW(hwnd, 0, 0, 0, 2, 1000, byref(answer)) and time.monotonic() - began < 0.05
-            if not quick or not _words(user32.InternalGetWindowText, root_owner(hwnd) or hwnd):
+            if not quick or not _words(user32.InternalGetWindowText, top):
                 busy = time.monotonic()
             elif time.monotonic() - busy > 0.6:
                 break
             time.sleep(0.02)
         self.asked.add(hwnd)
-        end = time.monotonic() + 2
-        while time.monotonic() < end:
+        end = time.monotonic() + (0 if kind == "SALTMPSUBFRAME" else 2)  # a menu says nothing by itself, its window tells what it holds
+        while True:
             if user32.SendMessageTimeoutW(hwnd, 0x3D, 0, 0xFFFFFFFC, 2, 1000, byref(answer)) and answer.value:
                 given = P()
                 if oleacc.ObjectFromLresult(answer.value, byref(GUID("618736E0-3C3D-11CF-810C-00AA00389B71")), 0, byref(given)) >= 0 and given.value:
                     Com(given.value)  # let go of it at once
-                self.awake.add(pid)
+                self.awake.add(top)
+                break
+            if time.monotonic() >= end:
                 break
             time.sleep(0.05)
         return True
@@ -1215,7 +1218,9 @@ class Automation:
 
     def before_caret(self, most=400):
         """What is before the insertion point of the field in use, or before what is selected; None if it does not tell."""
-        _node, text = self._writing()
+        return self._before(self._writing()[1], most)
+
+    def _before(self, text, most):
         chosen = text.get(5) if text else None
         if not chosen or chosen.number(3) < 1:
             return None
@@ -1228,12 +1233,10 @@ class Automation:
 
     def field_text(self, most=400):
         """The same, or else all that the field holds."""
-        text = self.before_caret(most)
-        if text is not None:
-            return text
-        node = self.root.get(8)
-        if not node or node.number(35):
-            return None
+        node, text = self._writing()
+        held = self._before(text, most)
+        if held is not None or not node or node.number(35):
+            return held
         return self.value(node, VALUE) if node.number(21) in (50004, 50003, 50030) else None
 
     def caret(self):

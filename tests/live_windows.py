@@ -738,6 +738,17 @@ def group_office(b):
     b("window", window=title, action="focus", agent="Awa")
     b("key", keys="escape", agent="Awa")  # the tip of the day
     describes(b, "Writer describes itself", title, "File", "Format")
+    try:
+        b("click_element", name="File", role="menu item", app=title, agent="Awa")
+        said = until(lambda: (lambda s: "Save As" in s and s)(b("find_elements", app=title, role="menu item")), 4)
+        check("an open menu of Writer is described", said, f"{b.took:.1f} s: {(said or b('find_elements', app=title))[:500]!r}")
+        picture("menu")
+        said = b("click_element", name="Save As...", app=title, agent="Awa")
+        check("a line of this menu opens its window", until(lambda: "Save As" in b("frontmost_app"), 5), said[:300])
+    except Refused as e:
+        check("the menus of Writer", False, e)
+    for _ in range(3):
+        b("key", keys="escape", agent="Awa")
     b("window", window=title, action="focus", agent="Awa")
     b("clipboard_write", text="")
     follow = Follow()
