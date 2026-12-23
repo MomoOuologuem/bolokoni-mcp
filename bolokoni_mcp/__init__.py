@@ -1,3 +1,3 @@
 """Bolokoni: an MCP server that lets an AI assistant use your desktop."""
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"

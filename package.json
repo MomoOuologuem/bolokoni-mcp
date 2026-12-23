@@ -1,6 +1,6 @@
 {
   "name": "bolokoni-mcp",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "MCP server that lets an AI assistant use your desktop: macOS, Windows, GNOME and KDE Plasma",
   "keywords": [
     "mcp",
@@ -14,7 +14,10 @@
     "windows",
     "gnome",
     "kde",
-    "wayland"
+    "wayland",
+    "voice",
+    "speech-recognition",
+    "bambara"
   ],
   "homepage": "https://github.com/MomoOuologuem/bolokoni-mcp#readme",
   "bugs": {

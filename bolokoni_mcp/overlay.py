@@ -18,7 +18,7 @@ import time
 from ctypes import c_bool, c_char_p, c_double, c_float, c_int, c_long, c_uint32, c_ulong, c_void_p
 
 from .agents import border_on, file_lock, pid_alive, write_stop
-from .i18n import language, number, say
+from .i18n import language, number, say, to_nko
 
 PALETTE = ((0.24, 0.35, 0.80), (0.76, 0.20, 0.24), (0.05, 0.52, 0.38), (0.62, 0.38, 0.02), (0.60, 0.20, 0.55),
            (0.03, 0.47, 0.67), (0.45, 0.27, 0.72), (0.25, 0.47, 0.05), (0.72, 0.27, 0.04), (0.35, 0.38, 0.45))
@@ -29,6 +29,7 @@ BREATH = 1.8         # seconds to breathe in, and as many to breathe out
 ESC = 53
 FRAME = 1 / 60        # while an agent is at work
 STATUS_FOR = 2.0     # a finished action stays written this long
+HEARD_FOR = 6.0      # and what was heard
 ARROW = ((0, 0), (0, 19), (5, 14.5), (8.5, 22), (12, 20.5), (8.5, 13.2), (15, 13.2))
 
 
@@ -69,6 +70,18 @@ def follow(agents, folder):
             a["at"] = [x, y]
             return True
     return False
+
+
+def read_voice(folder, lang, ending="", now=None):
+    """What to say to someone who is speaking to Bolokoni, or None. ending: how to stop."""
+    try:
+        with open(os.path.join(folder, "agents.json"), encoding="utf-8") as f:
+            v = json.load(f)["voice"]
+        if (now or time.time()) - v["time"] < (HEARD_FOR if v["state"] == "heard" else 90):
+            return say(lang, v["state"], to_nko(v["text"]) if lang == "nqo" else v["text"]) + ("" if v["state"] == "heard" else ending)
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
 
 
 def read_screen(folder):
@@ -363,15 +376,17 @@ def _run(folder, at_least):
         stop[0] = time.time()
         write_stop(folder, stop[0])
     esc = EscKey(c, pressed)
-    using = say(lang, "using") + ("  ·  " + say(lang, "esc", "Esc") if esc.tap else "")
+    ending = "  ·  " + say(lang, "esc", "Esc") if esc.tap else ""
+    using = say(lang, "using") + ending
     border = Border(c, root, w, h, using) if border_on() else None
     c.objc.objc_autoreleasePoolPop(pool)
 
-    cursors, alone, seen, next_read = {}, None, [], 0.0
+    cursors, alone, seen, spoken, next_read = {}, None, [], None, 0.0
     while True:
         pool = c.objc.objc_autoreleasePoolPush()
         if time.monotonic() >= next_read:
             seen, next_read = read_agents(folder, lang=lang), time.monotonic() + 0.08
+            spoken = read_voice(folder, lang, ending)
         agents, busy = seen, any(a["busy"] for a in seen)
         moving = follow(agents, folder)
         # layers glide by themselves: briefly when they follow a movement, or they would trail behind it
@@ -380,7 +395,7 @@ def _run(folder, at_least):
         active = border is not None and any(a["active"] and a["used"] > stop[0] + 1 for a in agents)
         if border:
             stopping = time.time() - stop[0] < 2.5
-            border.title(say(lang, "stopped") if stopping else using)
+            border.title(say(lang, "stopped") if stopping else spoken or using)
             border.show(active or stopping)
             esc.listen(active)
         if len(agents) < at_least:
@@ -400,6 +415,6 @@ def _run(folder, at_least):
             # an agent that has not used the pointer yet waits in a column on the left
             x, y = a["at"] or (24, 80 + 64 * (n % 10))
             cursors[a["key"]].show(a, max(0, min(w - 60, x)), max(0, min(h - 60, y)))
-        live.say(pill(agents, lang) if agents else "", 20, h - 48)
+        live.say(spoken if spoken and not border else pill(agents, lang) if agents else "", 20, h - 48)
         c.cf.CFRunLoopRunInMode(c.mode, FRAME if busy else 0.1, False)
         c.objc.objc_autoreleasePoolPop(pool)

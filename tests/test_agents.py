@@ -315,7 +315,7 @@ class Languages(Base):
 
     def test_nko_is_only_nko(self):
         for forms in i18n.TEXTS["nqo"].values():
-            for c in "".join(forms).replace("{}", "").replace(" ", ""):
+            for c in set("".join(forms)) - set("{} :«»"):  # signs of every script
                 self.assertTrue("\u07c0" <= c <= "\u07ff", repr(c))
         self.assertEqual(i18n.to_nko("bamanankan"), "\u07d3\u07ca\u07e1\u07ca\u07e3\u07ca\u07f2\u07de\u07ca\u07f2")
 

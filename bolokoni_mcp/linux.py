@@ -1865,6 +1865,28 @@ def window_over(root):
         return None
 
 
+def go_to(e, sx, sy, box):
+    """Take the pointer to e, seen in box and then at sx, sy of the screen. What slides in, like a list that opens, moves while the
+    pointer is on its way: then follow it. box is None when the places that the application gives are not to be trusted."""
+    d = desk()
+    d.move(sx / d.scale, sy / d.scale)
+    time.sleep(0.12)
+    for _ in range(8 if box else 0):
+        try:
+            now = box_of(e.node)
+            if now == box or now[2] <= 1 or now[3] <= 1:
+                return
+            x, y, w, h = now
+            vx0, vy0, vx1, vy1 = viewport_of(row_of(e.node))
+        except (GLib.Error, AttributeError):  # a page may make it again under the pointer
+            return
+        if not (vx0 <= x + w / 2 <= vx1 and vy0 <= y + h / 2 <= vy1):
+            raise ToolError(f"Nothing was clicked: {e.describe()} moved out of view. Look again with find_elements.")
+        sx, sy, box = sx + x + w / 2 - box[0] - box[2] / 2, sy + y + h / 2 - box[1] - box[3] / 2, now
+        d.move(sx / d.scale, sy / d.scale)
+        time.sleep(0.05)
+
+
 def click_named(a, root=None):
     d = desk()
     d.ensure()
@@ -1923,12 +1945,11 @@ def click_named(a, root=None):
     e = solid[0]
     clicks = 2 if a.get("double") else 1
 
-    def pointer(sx, sy):
+    def pointer(sx, sy, box=e.box):
         titles = {w[:2] for w in windows()}
         if d.scale is None:
             d.to_stream(0, 0)
-        d.move(sx / d.scale, sy / d.scale)
-        time.sleep(0.12)
+        go_to(e, sx, sy, box)
         for _ in range(clicks):
             d.button("left", True)
             time.sleep(0.02)
@@ -1997,7 +2018,7 @@ def click_named(a, root=None):
             sx, sy = origin[0] + x + w / 2, origin[1] + y + h / 2
             img = d.frame()
             if w > 1 and 0 <= sx < img.width and 0 <= sy < img.height:
-                return pointer(sx, sy)
+                return pointer(sx, sy, None if is_recycling(row_of(e.node)) else place)
     if hit:
         if not hit[0].do_action(hit[1]):
             raise ToolError(f"{e.describe()} refused the click. Use screenshot and click.")
