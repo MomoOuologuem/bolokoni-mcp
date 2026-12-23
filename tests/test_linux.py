@@ -76,6 +76,47 @@ class TestButtons(unittest.TestCase):
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "Linux")
+class TestMovingTarget(unittest.TestCase):
+    """What slides in, like a list that opens, moves while the pointer is on its way to it."""
+
+    def reach(self, places, box=(20, 100, 80, 30), view=(0, 0, 10 ** 6, 10 ** 6)):
+        """Where the pointer goes: the window is at (500, 300), on a screen shown at half its size."""
+        went, places = [], list(places)
+
+        def box_of(_node):
+            if not places:
+                raise AttributeError("gone")
+            return places.pop(0) if len(places) > 1 else places[0]
+        desk = SimpleNamespace(scale=2, move=lambda x, y: went.append((x * 2, y * 2)))
+        e = SimpleNamespace(node=None, describe=lambda: 'menu item "Mopti"')
+        with mock.patch.multiple(linux, desk=lambda: desk, box_of=box_of, row_of=lambda n: n, viewport_of=lambda n: view), mock.patch.object(linux.time, "sleep"):
+            linux.go_to(e, 560, 415, box)
+        return went
+
+    def test_what_stands_still(self):
+        self.assertEqual(self.reach([(20, 100, 80, 30)]), [(560, 415)])
+
+    def test_a_list_that_opens(self):
+        self.assertEqual(self.reach([(20, 110, 80, 30), (20, 122, 80, 30)])[-1], (560, 437))
+
+    def test_what_grows_under_the_pointer(self):
+        self.assertEqual(self.reach([(16, 98, 88, 34)])[-1], (560, 415))
+
+    def test_what_never_stops(self):
+        self.assertEqual(len(self.reach([(20, 100 + i, 80, 30) for i in range(1, 50)])), 9)
+
+    def test_made_again_under_the_pointer(self):
+        self.assertEqual(self.reach([]), [(560, 415)])
+
+    def test_places_not_to_be_trusted(self):
+        self.assertEqual(self.reach([(0, 0, 80, 30)], box=None), [(560, 415)])
+
+    def test_out_of_view(self):
+        with self.assertRaisesRegex(linux.ToolError, "moved out of view"):
+            self.reach([(20, 900, 80, 30)], view=(0, 0, 400, 500))
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "Linux")
 class TestTyping(unittest.TestCase):
     def test_long_text_in_pieces(self):
         for s in ("", "short", "word " * 400, "a line of text\n" * 90, "x" * 2000, "one line\n" + "word " * 300 + "\nthe end"):
