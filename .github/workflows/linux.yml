@@ -20,7 +20,7 @@ jobs:
         with: {path: branch}
       - run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends python3-gi python3-gi-cairo python3-pil python3-numpy gir1.2-atspi-2.0 gir1.2-gtk-3.0 gir1.2-gtk-4.0 gir1.2-gst-plugins-base-1.0 gstreamer1.0-pipewire gstreamer1.0-plugins-base gnome-shell pipewire wireplumber at-spi2-core gsettings-desktop-schemas dbus-user-session > /dev/null
+          sudo apt-get install -y -qq --no-install-recommends python3-gi python3-gi-cairo python3-pil python3-numpy gir1.2-atspi-2.0 gir1.2-gtk-3.0 gir1.2-gtk-4.0 gir1.2-gst-plugins-base-1.0 gstreamer1.0-pipewire gstreamer1.0-plugins-base gnome-shell gnome-text-editor pipewire wireplumber at-spi2-core gsettings-desktop-schemas dbus-user-session > /dev/null
           cp -R main new
           cp branch/.github/linux.py new/bolokoni_mcp/
           cp branch/.github/test_linux.py new/tests/
@@ -42,3 +42,6 @@ jobs:
           timeout 150 /usr/bin/python3 branch/.github/linux_moving.py after /usr/bin/python3 new/bolokoni.py
           IN
           dbus-run-session -- bash /tmp/session.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: vues, path: /tmp/vue-*.jpg}

@@ -2,6 +2,7 @@
 import sys, time
 import gi
 V, LOG = int(sys.argv[1]), sys.argv[2]
+sys.stderr = open(LOG.replace(".log", ".err"), "w", buffering=1)
 gi.require_version("Gtk", f"{V}.0")
 from gi.repository import GLib, Gtk
 rows, state = [], {"armed": False}

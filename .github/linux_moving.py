@@ -1,5 +1,5 @@
 """Clicks buttons that move while the pointer is on its way: linux_moving.py NAME SERVER..."""
-import json, os, subprocess, sys, tempfile, time
+import base64, json, os, subprocess, sys, tempfile, time
 here = os.path.dirname(os.path.abspath(__file__))
 for gtk in ("3", "4"):
     log = f"/tmp/cible{gtk}.log"
@@ -16,9 +16,16 @@ for gtk in ("3", "4"):
         r = ask("tools/call", **{"name": tool_name, "arguments": arguments})
         return " ".join(c.get("text", "") for c in r.get("result", {}).get("content", [])) or str(r)[:200]
     ask("initialize")
+    tool("screenshot")
     print("move", tool("open_application", name=f"Cible {gtk}")[:200], flush=True)
     time.sleep(2)
     print("move", tool("find_elements")[:400].replace("\n", "; "), flush=True)
+    print("move windows:", tool("list_windows")[:300].replace("\n", "; "), flush=True)
+    r = ask("tools/call", **{"name": "screenshot", "arguments": {}})
+    for c in r.get("result", {}).get("content", []):
+        if c["type"] == "image":
+            open(f"/tmp/vue-{sys.argv[1]}-{gtk}.jpg", "wb").write(base64.b64decode(c["data"]))
+    print("move said:", open(f"/tmp/cible{gtk}.err").read()[-900:].replace("\n", "; ") if os.path.exists(f"/tmp/cible{gtk}.err") else "no .err: never started", flush=True)
     good, times = 0, []
     for name in ("Mopti", "Bamako", "Gao", "S\u00e9gou", "Mopti", "Gao"):
         a = tool("click_element", name="Armer")
