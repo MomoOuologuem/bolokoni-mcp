@@ -107,7 +107,7 @@ _declare(user32, {
     "GetWindow": (W.HWND, W.HWND, c_uint), "WindowFromPoint": (W.HWND, POINT), "EnumWindows": (W.BOOL, ENUM, W.LPARAM),
     "EnumChildWindows": (W.BOOL, W.HWND, ENUM, W.LPARAM), "FindWindowW": (W.HWND, c_wchar_p, c_wchar_p),
     "FindWindowExW": (W.HWND, W.HWND, W.HWND, c_wchar_p, c_wchar_p), "GetShellWindow": (W.HWND,),
-    "IsWindow": (W.BOOL, W.HWND), "IsWindowVisible": (W.BOOL, W.HWND), "IsWindowEnabled": (W.BOOL, W.HWND), "IsIconic": (W.BOOL, W.HWND),
+    "SwitchToThisWindow": (None, W.HWND, W.BOOL), "IsWindow": (W.BOOL, W.HWND), "IsWindowVisible": (W.BOOL, W.HWND), "IsWindowEnabled": (W.BOOL, W.HWND), "IsIconic": (W.BOOL, W.HWND),
     "IsZoomed": (W.BOOL, W.HWND), "IsHungAppWindow": (W.BOOL, W.HWND), "GetWindowTextW": (c_int, W.HWND, P, c_int),
     "InternalGetWindowText": (c_int, W.HWND, P, c_int), "GetClassNameW": (c_int, W.HWND, P, c_int),
     "GetWindowLongPtrW": (c_size_t, W.HWND, c_int), "GetWindowRect": (W.BOOL, W.HWND, P), "ShowWindowAsync": (W.BOOL, W.HWND, c_int),
@@ -435,7 +435,7 @@ SYSTEM = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Wind
 
 def windows():
     """Windows that a person would call so, the one in front first."""
-    out = []
+    out, front = [], foreground()
     for hwnd in _all():
         if not _visible(hwnd):
             continue
@@ -446,7 +446,7 @@ def windows():
         if rect.right - rect.left < 2 or rect.bottom - rect.top < 2:
             continue
         w = window(hwnd)
-        if w and w["title"]:
+        if w and (w["title"] or hwnd == front and user32.GetWindowLongPtrW(hwnd, -16) & 0x80000):  # a browser may not have named its page yet
             out.append(w)
     return out
 
@@ -486,16 +486,22 @@ def bring_forward(hwnd):
     there = lambda: foreground() == hwnd or root_owner(foreground()) == hwnd  # one of its own dialogs is fine
     if there():
         return True
-    for attempt in range(3):
+    for way in range(4):
         _send(_mouse(0))  # Windows lets a program change the window in front if it made the last input
         user32.AllowSetForegroundWindow(0xFFFFFFFF)
-        if attempt:
+        if way == 1:  # the taskbar and the Start menu forbid it, until Alt is pressed; with another key, no menu opens
+            _send(_key(0x12, 0x38, 0), _key(0xE8, 0, 0), _key(0xE8, 0, 2))
+            user32.SetForegroundWindow(hwnd)
+            _send(_key(0x12, 0x38, 2))
+        elif way == 2:
             mine, theirs = kernel32.GetCurrentThreadId(), user32.GetWindowThreadProcessId(foreground(), None)
             joined = theirs and theirs != mine and user32.AttachThreadInput(mine, theirs, True)
             user32.BringWindowToTop(hwnd)
             user32.SetForegroundWindow(hwnd)
             if joined:
                 user32.AttachThreadInput(mine, theirs, False)
+        elif way == 3:
+            user32.SwitchToThisWindow(hwnd, True)
         else:
             user32.SetForegroundWindow(hwnd)
         if _until(there, 0.4):
@@ -568,17 +574,22 @@ PASSING = {"tooltips_class32", "IME", "MSCTFIME UI", "Default IME", "SysShadow",
 
 def popups(hwnd):
     """Menus and lists that a window has open, which are windows of their own."""
-    out, pid, mine = [], _pid(hwnd), root_owner(hwnd)
-    for h in _all():
+    out, pid, mine, lists = [], _pid(hwnd), root_owner(hwnd), [None]
+    while lists[-1] or len(lists) == 1:  # the list of a combo box: EnumWindows passes over it
+        lists.append(user32.FindWindowExW(None, lists[-1], "ComboLBox", None))
+    for h in dict.fromkeys([h for h in lists if h] + _all()):
         if h == hwnd or _pid(h) != pid or not _visible(h):
             continue
         cls, style, rect = class_of(h), user32.GetWindowLongPtrW(h, -16), RECT()
         if cls in PASSING or cls in SYSTEM or cls != "#32768" and style & 0x00C00000 == 0x00C00000:  # a title bar: a window
             continue
         user32.GetWindowRect(h, byref(rect))
-        if rect.right - rect.left < 8 or rect.bottom - rect.top < 8 or root_owner(h) not in (mine, h):
+        if rect.right - rect.left < 8 or rect.bottom - rect.top < 8:
             continue
-        if root_owner(h) == h and cls != "#32768" and not user32.GetWindowLongPtrW(h, -20) & 0x88:  # neither a tool window nor on top
+        owner = root_owner(h)
+        if owner not in (mine, h) and _visible(owner):  # of another window. The menus of .NET have an owner that is never shown
+            continue
+        if owner == h and cls not in ("#32768", "ComboLBox") and not user32.GetWindowLongPtrW(h, -20) & 0x88:  # neither a tool window nor on top
             continue
         out.append(h)
     return out
@@ -976,6 +987,33 @@ class Automation:
             return True
         except Failed:
             return False
+
+    def place(self, node):
+        """(x, y, width, height) of something now, or None if it is gone."""
+        r = RECT()
+        try:
+            node.do(43, (P,), byref(r))
+        except Failed:
+            return None
+        return r.box()
+
+    def holder(self, e):
+        """Place of what shows only a part of its content, when this element is in the part that is not shown."""
+        x, y, w, h = e.box
+        if w < 1 or h < 1:
+            return None
+        node, walker = e.node, self.root.get(16)
+        for _ in range(24):
+            try:
+                node = walker.get(3, (P,), node.at)
+            except Failed:
+                return None
+            box = self.place(node) if node else None
+            if not box:
+                return None
+            if box[2] >= 20 and box[3] >= 20 and not (box[0] <= x + w / 2 < box[0] + box[2] and box[1] <= y + h / 2 < box[1] + box[3]):
+                return box
+        return None
 
     # ---- text
     def _writing(self):

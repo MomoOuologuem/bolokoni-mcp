@@ -68,6 +68,7 @@ class Server:
                 return got["result"]
 
     def __call__(self, tool, **args):
+        args.setdefault("agent", "Awa")
         began = time.perf_counter()
         r = self.ask("tools/call", {"name": tool, "arguments": args})
         self.took = time.perf_counter() - began
@@ -200,6 +201,7 @@ class Follow(threading.Thread):
             time.sleep(0.003)
 
     def stop(self):
+        time.sleep(0.06)  # the last place
         self.on = False
         self.join(1)
         return self.path
@@ -623,7 +625,7 @@ def group_notepad(b):
     check("closed without saving, through its question", until(lambda: not window_named("Notepad"), 3), said)
 
 
-def web(b, name, command):
+def one_browser(b, name, command):
     global group
     group = name
     site = Site(name)
@@ -664,6 +666,17 @@ def web(b, name, command):
 
 
 def group_web(b):
+    def web(b, name, command):
+        try:
+            one_browser(b, name, command)
+        except Exception:  # noqa: BLE001: the other browsers still say something
+            check("no accident", False, "")
+            print(traceback.format_exc()[-1500:], flush=True)
+            picture(f"accident-{name}")
+            for x in w.windows():
+                if x["exe"].lower() in ("msedge.exe", "chrome.exe", "firefox.exe"):
+                    w.close(x["hwnd"])
+            time.sleep(1.0)
     web(b, "default browser", None)
     places = [os.environ.get("ProgramFiles", ""), os.environ.get("ProgramFiles(x86)", "")]
     find = lambda *path: next((p for p in (os.path.join(x, *path) for x in places) if os.path.isfile(p)), None)
@@ -769,9 +782,9 @@ def group_agents(b):
     check("the border, the title and the cursors are drawn", len(drawn) >= 8, drawn)
     check("one place for each agent", any(abs(x - 700 * scale) < 4 and abs(y - 200 * scale) < 4 for x, y, _w, _h in drawn) and any(abs(x - 300 * scale) < 4 for x, _y, _w, _h in drawn), drawn)
     b("screenshot", agent="Awa")
-    edge = pixel(b.images[0], 1, 300)
+    edge = pixel(b.images[0], 1, 230)
     green = lambda c: c[1] > c[0] + 40 and c[1] > c[2] + 40
-    check("the images are without the drawings", not green(edge), f"image {edge}, screen {screen_pixel(2, int(300 * scale))}")
+    check("the images are without the drawings", not green(edge), f"image {edge}, screen {screen_pixel(2, int(230 * scale))}")
     app.mark()
     b("click", x=2, y=200, agent="Awa")
     check("a click goes through the border", app.heard("press"), app.events())
@@ -795,7 +808,7 @@ def group_agents(b):
     time.sleep(1.5)
     films("move_mouse", x=700, y=210, agent="Moussa")
     films("screenshot", agent="Moussa")
-    check("with BOLOKONI_OVERLAY_RECORD they are in the images", green(pixel(films.images[0], 1, 300)), pixel(films.images[0], 1, 300))
+    check("with BOLOKONI_OVERLAY_RECORD they are in the images", green(pixel(films.images[0], 1, 230)), pixel(films.images[0], 1, 230))
     picture("agents", films.images[0])
     x, y, _w, _h = w.frame(app.hwnd)
     films("click", x=int((x + 300) / scale), y=int((y + 600) / scale), agent="Moussa")
@@ -856,6 +869,39 @@ def group_esc(b):
     app.close()
 
 
+def run_lower(command):
+    """Start a program with the trust of an ordinary one, from an administrator."""
+    class Label(ctypes.Structure):
+        _fields_ = [("sid", c_void_p), ("flags", c_ulong)]
+
+    class Startup(ctypes.Structure):
+        _fields_ = [("size", c_ulong), ("p", c_void_p * 3), ("n", c_ulong * 8), ("s", ctypes.c_ushort * 2), ("q", c_void_p * 4)]
+    a, token, lower, sid, started = ctypes.WinDLL("advapi32", use_last_error=True), c_void_p(), c_void_p(), c_void_p(), (c_void_p * 3)()
+    ok = a.OpenProcessToken(c_void_p(w.kernel32.GetCurrentProcess()), c_ulong(0x8B), byref(token)) and a.DuplicateTokenEx(token, c_ulong(0x02000000), None, 2, 1, byref(lower))
+    ok = ok and a.ConvertStringSidToSidW(ctypes.c_wchar_p("S-1-16-8192"), byref(sid))
+    ok = ok and a.SetTokenInformation(lower, 25, byref(Label(sid, 0x20)), c_ulong(ctypes.sizeof(Label) + a.GetLengthSid(sid)))
+    ok = ok and a.CreateProcessAsUserW(lower, None, ctypes.create_unicode_buffer(subprocess.list2cmdline(command)), None, None, False, c_ulong(0x08000000), None, None,
+                                       byref(Startup(ctypes.sizeof(Startup))), started)
+    if not ok:
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
+LOWER = """
+import json, subprocess, sys
+root, out, hwnd = sys.argv[1:4]
+sys.path.insert(0, root)
+from bolokoni_mcp import winapi as w
+p = subprocess.Popen([sys.executable, "-I", root + "/bolokoni.py"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, creationflags=0x08000000)
+got = {"level": w._level(), "out": w.out_of_reach(int(hwnd))}
+for n, (tool, args) in enumerate((("window", {"window": "Cible Forms", "action": "focus"}), ("find_elements", {"app": "Cible Forms", "name": "Envoyer"}),
+                                  ("click_element", {"app": "Cible Forms", "name": "Envoyer"}), ("type_text", {"text": "abc"}), ("key", {"keys": "tab"}))):
+    p.stdin.write((json.dumps({"id": n, "method": "tools/call", "params": {"name": tool, "arguments": args}}) + "\\n").encode()); p.stdin.flush()
+    got[tool] = json.loads(p.stdout.readline())["result"]["content"][0]["text"]
+p.stdin.close()
+open(out + ".tmp", "w", encoding="utf-8").write(json.dumps(got)); import os; os.replace(out + ".tmp", out)
+"""
+
+
 def group_reach(b):
     """A window of an administrator, seen from a server that is not one."""
     if not w.elevated():
@@ -863,10 +909,14 @@ def group_reach(b):
     app = App("forms4", FORMS, "Cible Forms")
     out, code = os.path.join(WORK, "reach.txt"), os.path.join(WORK, "reach.py")
     with open(code, "w") as f:
-        f.write(f"import sys; sys.path.insert(0, {ROOT!r})\nfrom bolokoni_mcp import winapi as w\nopen({out!r}, 'w').write(repr((w._level(), w.out_of_reach({app.hwnd}), w.elevated())))\n")
-    subprocess.run(["runas", "/trustlevel:0x20000", f'"{sys.executable}" "{code}"'], capture_output=True, timeout=30)
-    got = until(lambda: os.path.isfile(out) and open(out).read(), 10)
-    check("a window of an administrator is out of reach of another program", got and "True" in got.split(",")[1], got)
+        f.write(LOWER)
+    run_lower([sys.executable, "-I", code, ROOT, out, str(app.hwnd)])
+    got = json.loads(until(lambda: os.path.isfile(out) and open(out, encoding="utf-8").read(), 40) or "{}")
+    check("a window of an administrator is out of reach of another program", got.get("out"), got.get("level"))
+    for tool in ("click_element", "type_text", "key"):
+        check(f"{tool} says so, and does nothing", "administrator" in got.get(tool, ""), got.get(tool, ""))
+    info(f"the rest: {got.get('window', '')[:150]} / {got.get('find_elements', '')[:150]}")
+    check("nothing reached that window", not app.events("click"), app.events())
     check("and within reach of an administrator", not w.out_of_reach(app.hwnd), w._level())
     app.close()
 

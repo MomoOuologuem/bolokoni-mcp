@@ -9,9 +9,12 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from bolokoni_mcp.util import norm, match_elements, best_rank_only, WEAK_ROLES, ROLE_KINDS
-from bolokoni_mcp.macos import _matches as macos_matches
-from bolokoni_mcp.macos import KINDS as MACOS_KINDS, HOTKEYS as MACOS_HOTKEYS
+from bolokoni_mcp.util import ZoomView, norm, match_elements, best_rank_only, WEAK_ROLES, ROLE_KINDS
+
+MAC = sys.platform == "darwin"  # its server can only be loaded there
+if MAC:
+    from bolokoni_mcp.macos import _matches as macos_matches
+    from bolokoni_mcp.macos import KINDS as MACOS_KINDS, HOTKEYS as MACOS_HOTKEYS
 
 
 class FakeElement:
@@ -49,6 +52,7 @@ class TestNormalization(unittest.TestCase):
         self.assertEqual(norm("File > Open"), "file > open")
 
 
+@unittest.skipUnless(MAC, "macOS")
 class TestElementMatching(unittest.TestCase):
     """_matches ranks elements: exact name > starts-with > contains."""
 
@@ -114,6 +118,7 @@ class TestElementMatching(unittest.TestCase):
         self.assertEqual(found, [])
 
 
+@unittest.skipUnless(MAC, "macOS")
 class TestRoleKinds(unittest.TestCase):
     """KINDS maps friendly role names to accessibility roles."""
 
@@ -122,6 +127,7 @@ class TestRoleKinds(unittest.TestCase):
         self.assertEqual(MACOS_KINDS["check box"], "checkbox")
 
 
+@unittest.skipUnless(MAC, "macOS")
 class TestHotkeys(unittest.TestCase):
     """HOTKEYS maps names to combos."""
 
@@ -150,6 +156,35 @@ class TestUtilNorm(unittest.TestCase):
     def test_none_and_empty(self):
         self.assertEqual(norm(None), "")
         self.assertEqual(norm(""), "")
+
+
+class TestZoomView(unittest.TestCase):
+    """Pixels of an enlarged image, brought back to those of the screenshot."""
+
+    def setUp(self):
+        self.zoom = ZoomView()
+        self.zoom.shown((100, 50, 260, 150), (1280, 800))
+
+    def test_its_pixels(self):
+        got = self.zoom.plain("click", {"x": 640, "y": 400, "in_zoom": True, "button": "right"})
+        self.assertEqual(got, {"x": 180, "y": 100, "button": "right"})
+        got = self.zoom.plain("drag", {"from_x": 0, "from_y": 0, "to_x": 1280, "to_y": 800, "in_zoom": "true"})
+        self.assertEqual(got, {"from_x": 100, "from_y": 50, "to_x": 260, "to_y": 150})
+
+    def test_other_calls_are_left_alone(self):
+        for name, args in (("click", {"x": 5, "y": 6}), ("click", {"x": 5, "y": 6, "in_zoom": False}), ("type_text", {"text": "x", "in_zoom": True})):
+            self.assertEqual(self.zoom.plain(name, args), args)
+
+    def test_mistakes(self):
+        with self.assertRaises(ValueError):
+            self.zoom.plain("click", {"x": 1281, "y": 10, "in_zoom": True})
+        with self.assertRaises(ValueError):
+            ZoomView().plain("click", {"x": 1, "y": 1, "in_zoom": True})
+
+    def test_size(self):
+        self.assertEqual(self.zoom.larger(320, 200), (1280, 800))
+        self.assertEqual(self.zoom.larger(10, 4), (80, 32))  # eight times at most
+        self.assertEqual(self.zoom.larger(2560, 100), (1280, 50))
 
 
 class TestUtilMatchElements(unittest.TestCase):

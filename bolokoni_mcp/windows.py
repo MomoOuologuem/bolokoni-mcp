@@ -56,7 +56,7 @@ def scale():
 def on_screen(x, y):
     """Screen position of a pixel of the screenshot: its middle."""
     s, x, y = scale(), float(x), float(y)
-    if not (0 <= x <= s["w"] and 0 <= y <= s["h"]):
+    if not (-0.5 <= x <= s["w"] and -0.5 <= y <= s["h"]):
         raise ValueError(f"({x:g},{y:g}) is outside the screenshot, which is {s['w']}x{s['h']}")
     sw, sh = w.screen_size()
     return min(sw - 1, int((x + 0.5) * s["x"])), min(sh - 1, int((y + 0.5) * s["y"]))
@@ -111,7 +111,7 @@ def t_zoom(args):
     left, top, right, bottom = (round(v) for v in (x0 * s["x"], y0 * s["y"], x1 * s["x"], y1 * s["y"]))
     size = ZOOM.larger(right - left, bottom - top)
     jpeg = w.capture(left, top, right - left, bottom - top, *size, 0.85)
-    ZOOM.shown((left / s["x"], top / s["y"], right / s["x"], bottom / s["y"]), size)
+    ZOOM.shown((left / s["x"] - 0.5, top / s["y"] - 0.5, right / s["x"] - 0.5, bottom / s["y"] - 0.5), size)  # on_screen() adds this half pixel
     return image(jpeg, f"Zoom of [{x0:g},{y0:g},{x1:g},{y1:g}], {size[0]}x{size[1]} px. To click something seen here, give its pixels in this "
                        "image with in_zoom=true; without it, coordinates are those of the screenshot.")
 
@@ -371,13 +371,20 @@ def is_self(win):
 
 
 def line(win):
-    return f"{win['app']} - {win['title']}" if win else "unknown"
+    return "unknown" if not win else f"{win['app']} - {win['title']}" if win["title"] else win["app"]
+
+
+def forward(win):
+    """Put a window in front, or say what stays there."""
+    if not w.bring_forward(win["hwnd"]):
+        front = w.window(w.foreground())
+        raise RuntimeError(f"Windows did not let {line(win)} come forward" + (f": {line(front)} stays in front. Look at it first" if front else ""))
 
 
 def note():
     global _target
     win = w.window(w.foreground())
-    if win and not is_self(win):
+    if win and win["title"] and not is_self(win):
         _target = win["hwnd"]
     return f" Active window: {line(win)}."
 
@@ -442,8 +449,7 @@ def t_window(args):
         return "Done." + note()
     if act != "focus":
         w.show(win["hwnd"], act)
-    if not w.bring_forward(win["hwnd"]):
-        raise RuntimeError(f"Windows did not let {line(win)} come forward")
+    forward(win)
     nap(0.15)
     return "Done." + note() + (names_hint() if act == "focus" else "")
 
@@ -487,7 +493,7 @@ def t_open_application(args):
             mine = [r for r in find_windows(title) or find_windows(name) if not is_self(r)]
             if mine and w.bring_forward(mine[0]["hwnd"]):
                 return f"{line(mine[0])} was open: it is in front now." + note() + names_hint()
-    return f"Launched {title}, but no window was seen yet. Use wait_for or screenshot." + note()
+    return f"Launched {title}, but " + (f"{line(fresh[0])} did not come in front." if came and fresh else "no window was seen yet. Use wait_for or screenshot.") + note()
 
 
 def t_open_url(args):
@@ -584,11 +590,41 @@ def pick(found, name):
     return next((e for e in hits if e.enabled and e.box), hits[0])
 
 
+def reveal(e):
+    """Bring an element into view: its application does it, or else the wheel, turned over what holds it."""
+    w.UI.scroll_to(e)
+    nap(0.25)
+    e.box = w.UI.place(e.node) or e.box
+    hold = w.UI.holder(e)
+    if not hold:
+        return
+    x, y, wide, high = hold
+    sw, sh = w.screen_size()
+    left, top, right, bottom = max(0, x), max(0, y), min(sw, x + wide), min(sh, y + high)
+    if right - left < 8 or bottom - top < 8:
+        return
+    glide((left + right) // 2, (top + bottom) // 2)
+    stuck, last = 0, None
+    room = lambda shown, size: (shown - size) / 2 if shown > size else shown / 4
+    for _ in range(100):
+        box = w.UI.place(e.node)
+        if not box:
+            return
+        dx, dy = box[0] + box[2] / 2 - (left + right) / 2, box[1] + box[3] / 2 - (top + bottom) / 2
+        down = abs(dy) > room(bottom - top, box[3])
+        stuck, last = stuck + 1 if box == last else 0, box
+        if stuck > 3 or not down and abs(dx) <= room(right - left, box[2]):
+            return
+        far = dy if down else dx
+        for _ in range(max(1, min(6, int(abs(far) / 150)))):  # large steps first
+            w.wheel((-120 if far > 0 else 120) * (1 if down else -1), not down)
+        nap(0.08)
+
+
 def aim(e, handles):
     """A point of e that really is e: not hidden by a window, a bar or a neighbour."""
     if e.away:
-        w.UI.scroll_to(e)
-        nap(0.25)
+        reveal(e)
     for attempt in range(6):  # a window sliding in, or a menu opening, is over in a second
         points = w.UI.points(e)
         if not points:
@@ -616,9 +652,8 @@ def t_click_element(args):
     if is_self(win):
         raise ValueError("the application that runs the assistant cannot be operated with this tool")
     before = w.foreground()
-    if win and not w.bring_forward(win["hwnd"]):
-        raise RuntimeError(f"Windows did not let {where} come forward")
     if win:
+        forward(win)
         reachable(win["hwnd"])
         handles = places(win["hwnd"])
     found = match_elements(elements(handles), name, role)
