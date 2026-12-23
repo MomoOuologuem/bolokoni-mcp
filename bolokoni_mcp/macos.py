@@ -1878,20 +1878,31 @@ def t_click_element(args):
         win = roots[0] if roots[0].get("AXRole") == "AXWindow" else None
         if not (_raise(app, win) if win else _activate(app)):
             raise RuntimeError(f"could not bring {where} forward")
-    for attempt in range(8):  # a window sliding in, or a Space changing, is over in a second
-        p = _aim(e)
-        cover = _cover(app, p) if app else None
-        if not cover:
-            break
-        time.sleep(0.25)
-    else:
-        raise RuntimeError(f"{cover} covers {e.describe()}: move or close it, or take a screenshot")
-    _guard_consent(p)
-    _click_at(p, clicks=2 if double else 1)
+    _click_at(_go_to(app, e), clicks=2 if double else 1)
     if app:
         _target = app
     time.sleep(0.35)
     return f"Clicked {e.describe()} in {where}." + _news(before)
+
+
+def _go_to(app, e):
+    """Take the pointer to e. What slides in, like a sheet or a list that opens, moves while it is on its way: then follow it."""
+    for _ in range(8):
+        for attempt in range(8):  # a window sliding in, or a Space changing, is over in a second
+            p = _aim(e)
+            cover = _cover(app, p) if app else None
+            if not cover:
+                break
+            time.sleep(0.25)
+        else:
+            raise RuntimeError(f"{cover} covers {e.describe()}: move or close it, or take a screenshot")
+        _guard_consent(p)
+        _glide(p)
+        time.sleep(0.02)
+        now = e.node.box()
+        if not now or now == e.box:
+            break
+    return p
 
 
 def _cover(app, p):
@@ -1907,7 +1918,7 @@ def _cover(app, p):
 def _aim(e):
     """Middle of the visible part of e, scrolling to it if needed."""
     for attempt in range(3):
-        b = e.node.box()
+        b = e.box = e.node.box()
         if b and b[2] > 1 and b[3] > 1:
             part = _meet((b[0], b[1], b[0] + b[2], b[1] + b[3]), e.inside)
             if part[2] - part[0] > 1 and part[3] - part[1] > min(8, b[3] / 2):

@@ -571,10 +571,17 @@ def lost(shows, said, first):
 
 def in_a_field():
     """Refuse to type where letters are lost, and where a space or Enter would press something."""
-    try:
-        there = w.UI.not_a_field()
-    except OSError:
-        return
+    there, end = None, time.monotonic() + 3
+    for attempt in range(3):
+        if not w.digested():  # it may not have dealt with the last click yet, and cannot tell what has the keyboard
+            raise RuntimeError(f"nothing was typed: {line(w.window(w.foreground()))} does not answer. Wait a little, then look at the screen")
+        try:
+            there = w.UI.not_a_field()
+            break
+        except OSError:  # it does not tell, or not yet
+            if time.monotonic() > end:
+                break
+            nap(0.1)
     if there:
         raise RuntimeError(f"nothing was typed: the keyboard is on {there}, not in a text field. Click the field first; if it is hidden, close what covers it. "
                            "To press keys there on purpose, use key")
@@ -903,6 +910,19 @@ def aim(e, handles):
     return points[0]  # the application does not say what is where
 
 
+def go_to(e, handles):
+    """Take the pointer to e. What slides in, like a list that opens, moves while it is on its way: then follow it."""
+    for attempt in range(8):
+        at = aim(e, handles)
+        aimed = e.box
+        glide(*at)
+        nap(0.04)
+        now = w.UI.place(e.node)
+        if not now or now == aimed:
+            break
+    return at
+
+
 def t_click_element(args):
     name = args.get("name") or args.get("selector") or ""
     if not norm(name):
@@ -926,7 +946,7 @@ def t_click_element(args):
     e = pick(found, name)
     if not e.enabled:
         raise RuntimeError(f"{e.describe()} is greyed out: it cannot be clicked now")
-    click_at(*aim(e, handles), clicks=2 if double else 1)
+    click_at(*go_to(e, handles), clicks=2 if double else 1)
     nap(0.35)
     more = "" if double or e.role not in ("list item", "tree item", "table row") or w.foreground() != before else \
         " A single click may only select it: use double=true to open it."
@@ -960,7 +980,7 @@ def choose(path, win, where):
             for _ in done:
                 press((), 0x1B)
             raise RuntimeError(f"{' > '.join(done + [e.name])} is greyed out")
-        click_at(*aim(e, handles))
+        click_at(*go_to(e, handles))
         done.append(e.name)
         nap(0.25)
     nap(0.2)

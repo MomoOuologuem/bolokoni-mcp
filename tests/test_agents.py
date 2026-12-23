@@ -190,6 +190,7 @@ class Cursors(Base):
         def next_action(_args):
             self.assertFalse(overlay.follow(self.drawn(), self.dir))  # the place from the action before is over
             return []
+        time.sleep(0.02)  # before Python 3.13, the clock of Windows moves by steps of 16 ms
         s.call("type_text", {"agent": "a", "text": "d"}, next_action)
         s.publish(1, 1)                                         # outside an action: not drawn
         self.assertEqual(self.drawn()[0]["at"], [7, 30])
