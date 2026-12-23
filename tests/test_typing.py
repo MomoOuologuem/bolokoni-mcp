@@ -1,6 +1,7 @@
 """How the Windows backend types, against fields that behave like those of real applications: some lose letters, others change them
 on purpose. Windows itself is replaced by a stand-in, so this runs on every system and touches nothing."""
 import os
+import random
 import sys
 import tempfile
 import types
@@ -226,25 +227,115 @@ class Lossy(Typing):
         self.types(Mixes(), LONG, erased=None)
         self.assertGreater(FIELD.erased, 0)
 
-    def test_page_that_freezes(self):
+    def freezing(self, *spells, loses=lambda n: False):
+        """The browser answers, but the page is busy at these times: (from, to), in seconds after the first letter. The keys wait."""
         class Freezes(Field):
-            """The browser answers, but the page is busy for three seconds: the keys wait."""
-            def __init__(self):
-                super().__init__()
-                self.waiting, self.wakes = [], None
+            def __init__(self, text=""):
+                super().__init__(text)
+                self.waiting, self.first = [], None
 
             def key(self, c):
-                self.wakes = self.wakes or CLOCK.now + 3
+                self.first = self.first or CLOCK.now
                 self.waiting.append(c)
                 self.shows()
 
             def shows(self):
-                if self.wakes and CLOCK.now > self.wakes:
+                if self.first and not any(a <= CLOCK.now - self.first < b for a, b in spells):
                     for c in self.waiting:
-                        super().key(c)
+                        if not (loses(self.count) and CLOCK.now - self.last < 0.02):
+                            super().key(c)
+                        else:
+                            self.count, self.last = self.count + 1, CLOCK.now
                     self.waiting = []
-                return self.text
-        self.types(Freezes(), LONG, erased=None)
+                return super().shows()
+        return Freezes
+
+    def test_page_that_freezes(self):
+        for spells in ([(0, 1)], [(0, 3)], [(0.1, 3)], [(0.05, 2), (4, 6.5)], [(0.3, 3.5), (5, 8)]):
+            with self.subTest(spells):
+                self.types(self.freezing(*spells)(), LONG, erased=None)
+                self.types(self.freezing(*spells)("d\u00e9j\u00e0 l\u00e0. "), PHRASE, "d\u00e9j\u00e0 l\u00e0. " + PHRASE, erased=None)
+
+    def test_page_that_freezes_and_loses_letters(self):
+        for spells in ([(0.05, 1)], [(0.1, 2.3)], [(0, 2)], [(0.2, 1.8), (3, 5)]):
+            for every in (5, 7, 9):
+                with self.subTest(spells=spells, every=every):
+                    self.types(self.freezing(*spells, loses=lambda n: n % every == 3)(), LONG, erased=None)
+
+    def test_new_line_that_shows_late(self):
+        class Late(Field):
+            """Each line begins a moment after Enter, and the first letters after it are lost."""
+            broken = 0.0
+
+            def take(self, c, fast):
+                if c == "\n":
+                    self.broken = CLOCK.now + 0.2
+                super().take(c, fast)
+
+            def shows(self):
+                return self.text[:self.text.rfind("\n")] if CLOCK.now < self.broken else self.text
+        self.types(Late(), LONG)
+
+
+class Whimsical(Field):
+    """Loses letters, misses Shift, mixes the letters without a key, stops for seconds: as much as chance decides."""
+
+    def __init__(self, chance, freezes):
+        super().__init__("d\u00e9j\u00e0 \u00e9crit. " if chance.random() < 0.4 else "")
+        self.start, self.chance, self.waiting, self.first, self.other = self.text, chance, [], None, "\u20ac"
+        self.needs = chance.choice([0.008, 0.015, 0.03, 0.06])  # seconds for each letter
+        self.loss, self.shift, self.mix = (chance.random() < 0.6 and chance.uniform(0.02, most) for most in (0.4, 0.5, 0.9))
+        self.spells = [(a, a + chance.uniform(0.2, 3)) for a in (chance.uniform(0, 20 if n else 0.3) for n in range(freezes))]
+
+    def key(self, c):
+        self.first = self.first or CLOCK.now
+        self.waiting.append(c)
+        self.shows()
+
+    def shows(self):
+        if self.first and not any(a <= CLOCK.now - self.first < b for a, b in self.spells):
+            waiting, self.waiting = self.waiting, []
+            for c in waiting:
+                fast, self.last = CLOCK.now - self.last < self.needs, CLOCK.now
+                if fast and self.chance.random() < self.loss:
+                    continue
+                low = key_of(c)
+                if fast and low and self.chance.random() < self.shift:
+                    c = low
+                if fast and not low and self.chance.random() < self.mix:
+                    c, self.other = self.other, c
+                self.text = self.text[:-1] if c == "\b" else self.text + c
+        return self.text
+
+
+class Chance(unittest.TestCase):
+    def many(self, freezes, seeds=150):
+        """(texts that are wrong in the end, without a word about it, right but with a false alarm), among many fields."""
+        global FIELD
+        wrong, silent, alarms = [], [], []
+        for seed in range(seeds):
+            FIELD = field = Whimsical(random.Random(seed), freezes)
+            with mock.patch.object(sys, "stderr"):
+                try:
+                    said = WINDOWS.t_type({"text": LONG})
+                except RuntimeError as e:
+                    said = f"Check it: {e}"
+            CLOCK.now += 30
+            right = field.shows() == field.start + LONG
+            if not right:
+                wrong.append(seed)
+            if ("Check it" in said) == right:
+                (alarms if right else silent).append(seed)
+        return wrong, silent, alarms
+
+    def test_letters_lost(self):
+        self.assertEqual(self.many(0), ([], [], []))
+
+    def test_letters_lost_by_an_application_that_stops_for_seconds(self):
+        wrong, silent, alarms = self.many(2)
+        self.assertLess(len(wrong), 8, wrong)
+        self.assertEqual(silent, [])  # at worst, the assistant is told
+        self.assertLess(len(alarms), 8, alarms)
 
 
 class OwnWay(Typing):

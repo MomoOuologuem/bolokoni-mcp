@@ -60,6 +60,9 @@ jobs:
         run: |
           New-Item -Force -Path HKLM:\SOFTWARE\Policies\Microsoft\Edge | Out-Null
           Set-ItemProperty -Path HKLM:\SOFTWARE\Policies\Microsoft\Edge -Name HideFirstRunExperience -Value 1 -Type DWord
+          $k = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\wsl.exe'  # its request to be updated opens a console over the tests
+          New-Item -Force -Path $k | Out-Null
+          Set-ItemProperty $k Debugger 'systray.exe'
           Get-Process WWAHost, wsl -ErrorAction SilentlyContinue | Stop-Process -Force
           Start-Sleep 1
       - run: python tests/live_windows.py --images --screen=1920x1080 ${{ matrix.scale }} ${{ matrix.groups }}

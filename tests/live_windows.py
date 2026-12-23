@@ -721,7 +721,16 @@ def group_office(b):
     said = b("open_application", name=title, wait=30, agent="Awa")
     time.sleep(1.5)
     info("; ".join(seen.stop()))
-    check("Calc is in front once it is open", "Calc" in said.split("\n")[0] and "Calc" in b("frontmost_app"), said[:200])
+    check("Calc is open, or its tip of the day", re.search("Calc|Tip of the Day", said.split("Active window:")[-1]), said[:200])
+    if "Tip of the Day" in b("frontmost_app"):
+        info(b("find_elements", app="Tip of the Day")[:300])
+        try:
+            info("typed in the tip: " + b("type_text", text="Bamako", agent="Awa")[:200])
+        except Refused as e:
+            info(f"nothing typed in the tip: {e}")
+        b("key", keys="escape", agent="Awa")
+        until(lambda: "Calc" in b("frontmost_app"), 3)
+    check("Calc is in front", "Calc" in b("frontmost_app"), b("frontmost_app"))
     b("clipboard_write", text="")
     follow = Follow()
     b("type_text", text=text + "\n", agent="Awa")
@@ -870,13 +879,15 @@ def group_explorer(b):
     time.sleep(1.0)
     scale = w.screen_size()[0] / min(1280, w.screen_size()[0])
     b("drag", from_x=300, from_y=330, to_x=420, to_y=390, duration=0.6, agent="Awa")
-    time.sleep(0.4)
+    took = b.took
     b("move_mouse", x=300, y=600)
-    b("screenshot")
-    shot = b.images[0]
-    x, y = 360, 360
-    dark = min(sum(pixel(shot, x + i, y + j)) for i in (-1, 0, 1) for j in (-1, 0, 1))
-    check("a line drawn in Paint", dark < 600, f"darkest pixel there {dark}, scale {scale}")
+
+    def dark():
+        b("screenshot")
+        return min(sum(pixel(b.images[0], 360 + i, 360 + j)) for i in (-1, 0, 1) for j in (-1, 0, 1))
+    began = time.monotonic()
+    found = until(lambda: dark() < 600, 3)
+    check("a line drawn in Paint", found, f"darkest pixel there {dark()}, scale {scale}, drag {took:.1f} s, seen {time.monotonic() - began:.1f} s later")
     picture("paint")
     b("window", window="Paint", action="close", agent="Awa")
     if window_named("Paint"):

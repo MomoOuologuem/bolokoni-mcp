@@ -191,12 +191,14 @@ def t_drag(args):
             w.key(vk, True)
         w.button(button, True)
         nap(0.08)  # an application waits a little before it takes it for a drag
+        w.digested(1.5)  # and a drawing program may need a second to begin its first line
         slide(a, b, max(0.2, min(5.0, float(args.get("duration", 0.4)))))
         nap(0.08)
     finally:
         w.button(button, False)
         for vk in reversed(held):
             w.key(vk, False)
+    w.digested(1.5)
     nap(0.1)
     return "Dragged." + note()
 
@@ -325,89 +327,148 @@ def arrive(settled=False):
         COORD.glide(*at)
 
 
-STEP = 20  # letters typed before looking whether the application got them
+STROKES = {"\n": 0x0D, "\t": 0x09, "\b": 0x08}
+CONSOLES = {"ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "PuTTY", "mintty"}  # what they show is not a field, and a password shows nothing
+MARKS = re.compile(r"\s*([-*+>#]+|\d+[.)]|\[[ xX]?\])\s+")  # what some editors turn into a list or a title at the beginning of a line
 
 
 def t_type(args):
     guard_self()
     same_window()
-    text = args["text"].replace("\r\n", "\n")
-    pause = max(0.0, min(float(args.get("char_delay", 0.006)), 1.0))
-    front, drawn = w.foreground(), COORD.drawing()
-    seen = field_text()
-    if text.strip():
+    if args["text"].strip():
         in_a_field()
+    writing = Writing(args["text"].replace("\r\n", "\n"), max(0.0, min(float(args.get("char_delay", 0.006)), 1.0)))
     arrive()
-    done, look = 0, time.monotonic() + 0.12
+    said = writing.run()
+    arrive(settled=True)
+    return f"Typed {len(writing.text)} characters." + said + note()
 
-    def follow():
-        nonlocal look
-        began = time.monotonic()
-        at = w.caret()
-        if at:
-            COORD.publish(*at)
-        look = time.monotonic() + max(0.12, 4 * (time.monotonic() - began))  # a fifth of the time at most
 
-    def send(c):
+class Writing:
+    """A text on its way to the field in use. If the field tells what it holds, every few letters are compared with it: what the
+    application lost, because it is late or too busy, is typed again, more slowly; what it changes on purpose is left as it is."""
+    STEP = 20  # letters typed before looking
+
+    def __init__(self, text, pause):
+        self.text, self.pause, self.done = text, pause, 0
+        self.front, self.drawn, self.look = w.foreground(), COORD.drawing(), time.monotonic() + 0.12
+        self.tells = field_text() is not None
+        self.watching = w.class_of(self.front) not in CONSOLES
+        self.hurt = self.proved = False  # has the application lost letters? has the field already shown some as they were typed?
+
+    def run(self):
+        while self.done < len(self.text):
+            began = time.monotonic()
+            was = before() if self.watching else None
+            self.watching = self.watching and time.monotonic() - began < 0.25  # too slow to be asked all the time
+            if self.text[self.done] == "\n":
+                self.enter(was)
+                continue
+            first = not self.done or self.text[self.done - 1] == "\n"
+            some = re.match("\t|[^\n\t]+", self.text[self.done:self.done + self.STEP])[0]
+            for c in some:
+                self.send(c)
+                self.done += 1
+            if self.watching and was is not None and some != "\t":
+                self.watching = self.mend(some, was, first)
+            if self.drawn:
+                self.follow()
+        nap(0.06)
+        w.digested()  # it may have stopped for a moment, for instance to load the letters of another script
+        return "" if self.text.endswith("\n") else self.trouble(self.text)
+
+    def enter(self, was):
+        """A line break. The last one often sends: not if the text went elsewhere."""
+        if self.done and self.done == len(self.text) - 1:
+            trouble, was = self.trouble(self.text[:-1]), None
+            if trouble:
+                raise RuntimeError(f"Enter was not pressed after the text.{trouble} Look at the screen: something else may have the keyboard")
+        self.send("\n")
+        self.done += 1
+        if was is None:
+            return
+        if "\n" in was and was[-1] != "\n":  # a field of several lines: it is a letter like the others
+            self.watching = self.mend("\n", was)
+            return
+        end = time.monotonic() + 0.5
+        while before() == was and time.monotonic() < end:  # the next letters are compared with what follows
+            nap(0.012)
+
+    def send(self, c):
         now = w.foreground()
-        if now != front and front and now and w.root_owner(now) != w.root_owner(front):  # a list of proposals under a field is fine
-            raise RuntimeError(f"{line(w.window(now))} came in front while writing: stopped after {done} of {len(text)} characters. "
+        if now != self.front and self.front and now and w.root_owner(now) != w.root_owner(self.front):  # a list of proposals under a field is fine
+            raise RuntimeError(f"{line(w.window(now))} came in front while writing: stopped after {self.done} of {len(self.text)} characters. "
                                "Look at the screen before going on")
         if c in STROKES:
             press((), STROKES[c])
         else:
             w.character(c)
         if not w.digested():
-            raise RuntimeError(f"{line(w.window(front))} does not answer any more: stopped after about {done} of {len(text)} characters. Look at the screen before going on")
-        nap(pause)
-        if drawn and time.monotonic() >= look:
-            follow()
+            raise RuntimeError(f"{line(w.window(self.front))} does not answer any more: stopped after about {self.done} of {len(self.text)} characters. "
+                               "Look at the screen before going on")
+        nap(self.pause)
+        if self.drawn and time.monotonic() >= self.look:
+            self.follow()
 
-    def slower():
-        nonlocal pause
-        pause = max(0.02, 2 * pause)
+    def follow(self):
+        """Bring the cursor of the agent to where the text has got to."""
+        began = time.monotonic()
+        at = w.caret()
+        if at:
+            COORD.publish(*at)
+        self.look = time.monotonic() + max(0.12, 4 * (time.monotonic() - began))  # a fifth of the time at most
 
-    watching = w.class_of(front) not in CONSOLES
-    while done < len(text):
-        if text[done] in "\n\t":
-            if text[done] == "\n" and done and done == len(text) - 1:  # the last Enter often sends: not if the text went elsewhere
-                trouble = check(text[:-1], seen)
-                if trouble:
-                    raise RuntimeError(f"Enter was not pressed after the text.{trouble} Look at the screen: something else may have the keyboard")
-            send(text[done])
-            done += 1
-            continue
-        some, first = re.match("[^\n\t]+", text[done:done + STEP])[0], not done or text[done - 1] == "\n"
-        began, usual = time.monotonic(), pause
-        was = before() if watching else None
-        watching = watching and time.monotonic() - began < 0.25  # too slow to be asked all the time
-        for c in some:
-            send(c)
-            done += 1
-        if watching and was is not None and not mend(some, was, send, slower, first):
-            watching, pause = False, usual
-        if drawn:
-            follow()
-    nap(0.06)
-    w.digested()  # it may have stopped for a moment, for instance to load the letters of another script
-    said = "" if text.endswith("\n") else check(text, seen)
-    arrive(settled=True)
-    return f"Typed {len(text)} characters." + said + note()
+    def mend(self, said, was, first=False):
+        """Type again the letters that the application lost. False if it has its own way of writing: better not to insist."""
+        last = None
+        for turn in range(8):
+            shows = shown(said, was, more=not turn)
+            if shows is None or fits(shows, said, more=not turn):
+                self.proved = self.proved or shows is not None
+                return True
+            if shows == last and self.pause >= 0.1 or not (shows or turn or self.proved or said == "\n"):  # a field may show nothing on purpose
+                return False
+            if not turn and not lost(shows, said, first):
+                return True
+            print(f"[bolokoni] {len(said)} letters came as {len(shows)}: the application had lost some", file=sys.stderr, flush=True)
+            self.hurt, self.pause = True, max(2 * self.pause, 0.1 if shows == last else 0.03)
+            last, sure = shows, len(os.path.commonprefix((flat(shows), flat(said))))
+            for _ in shows[sure:]:
+                self.send("\b")
+            if not shows[sure:]:  # nothing to erase: is the end lost, or only late? One letter will tell
+                self.send(said[sure])
+                sure += 1
+            got = shown(said[:sure], was, patience=3)
+            if got is None or fits(got, said[:sure]):
+                for c in said[sure:]:
+                    self.send(c)
+            elif got == shows:  # it takes no more letters, or does not erase
+                return False
+        return False
 
-
-STROKES = {"\n": 0x0D, "\t": 0x09, "\b": 0x08}
-CONSOLES = {"ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "PuTTY", "mintty"}  # what they show is not a field, and a password shows nothing
-MARKS = re.compile(r"\s*([-*+>#]+|\d+[.)]|\[[ xX]?\])\s+")  # what some editors turn into a list or a title at the beginning of a line
+    def trouble(self, text):
+        """Did the field get what was typed? A word for the assistant if not. The last line tells, unless letters were lost before."""
+        last = re.split("[\n\t]", text)[-1][-60:]  # a tab may lead to another field, or cell
+        want, one_line = text if self.hurt and "\t" not in text else last, lambda v: " ".join(flat(v or "").split())
+        if not self.tells or not want:
+            return ""
+        for _ in range(8):  # the application may be a little late
+            now = field_text(len(want) + 400)
+            if now is None or one_line(want) in one_line(now):
+                return ""
+            nap(0.06)
+        wrong = next((x for x in want.split("\n") if one_line(x) not in one_line(now)), None)
+        return " Check it: " + (f"the field does not show {wrong[-60:]!r}." if wrong else "some line breaks are missing.")
 
 
 def flat(s):
     return s.replace("\u00a0", " ").replace("\u202f", " ").replace("\u2019", "'").replace("\u2018", "'")
 
 
-def before():
+def before(most=120):
     """What is before the insertion point, or None if the field does not tell."""
     try:
-        return w.UI.before_caret(120)
+        return w.UI.before_caret(most)
     except OSError:
         return None
 
@@ -416,23 +477,28 @@ def alike(got, want):
     return len(got) == len(want) and all(a in (b, b.upper()) for a, b in zip(flat(got), flat(want)))  # a capital at the beginning of a sentence is fine
 
 
-def shown(said, was):
-    """What the field shows of what was just typed, if it differs. None if it is right, or if the field does not tell."""
-    anchor, last, calm, limit = was[-30:], None, 0.0, time.monotonic() + 2.5
+def fits(got, said, more=False):
+    """more: the field may have completed what is typed."""
+    return alike(got[:len(said)] if more else got, said)
+
+
+def shown(said, was, more=False, patience=0.0):
+    """What the field shows after `was`, as soon as it is `said`, or else in the end. None if it does not tell.
+    patience: how long to wait; otherwise until nothing moves any more."""
+    last, calm, limit = None, 0.0, time.monotonic() + (patience or 4)
     while True:
-        now = before()
-        if now is None or alike(now[-90:], (was + said)[-90:]):
+        now = before(len(was) + 80)
+        at = -1 if now is None else now.find(was)
+        if at < 0:  # it does not tell any more, or what was there before has changed too
             return None
-        at = now.find(anchor, max(0, len(now) - len(said) - len(anchor)))
-        at = now.rfind(anchor) if at < 0 else at
-        if at < 0:  # what was there before has changed too
-            return None
-        got = now[at + len(anchor):]
-        if alike(got[:len(said)], said):  # the field completes what is typed
-            return None
+        got = now[at + len(was):]
+        if got[:1] in ("\n", "\t") and got[:1] != said[:1]:  # the line break before these letters was late
+            got = got[1:]
+        if fits(got, said, more):
+            return got
         if got != last:  # letters that miss at the end may only be late
-            last, calm = got, time.monotonic() + (1.2 if alike(got, said[:len(got)]) else 0.15)
-        if time.monotonic() > min(calm, limit):
+            last, calm = got, time.monotonic() + (0.3 if not alike(got, said[:len(got)]) else 1.2 if got or said == "\n" else 2.5)
+        if time.monotonic() > (limit if patience else min(limit, calm)):
             return got
         nap(0.012)
 
@@ -454,25 +520,6 @@ def lost(shows, said, first):
     return not missing or bool(left) and not (first and MARKS.fullmatch(left))
 
 
-def mend(said, was, send, slower, first):
-    """Type again the letters that the application lost. False if it has its own way of writing: better not to insist."""
-    last = None
-    for turn in range(6):
-        shows = shown(said, was)
-        if shows is None:
-            return True
-        if shows == last or not shows and not turn:  # a field may show nothing on purpose
-            return False
-        if not turn and not lost(shows, said, first):
-            return True
-        last, same = shows, len(os.path.commonprefix((flat(shows), flat(said))))
-        print(f"[bolokoni] {len(said) - same} letters typed again: the application had lost some", file=sys.stderr, flush=True)
-        slower()
-        for c in "\b" * (len(shows) - same) + said[same:]:
-            send(c)
-    return False
-
-
 def in_a_field():
     """Refuse to type where letters are lost, and where a space or Enter would press something."""
     try:
@@ -484,26 +531,12 @@ def in_a_field():
                            "To press keys there on purpose, use key")
 
 
-def field_text():
-    """What the field in use holds, or None if it does not tell."""
+def field_text(most=400):
+    """What the field in use holds before the insertion point, or None if it does not tell."""
     try:
-        return w.UI.field_text()
+        return w.UI.field_text(most)
     except OSError:
         return None
-
-
-def check(text, before):
-    """Did the field get what was typed? A word for the assistant if not."""
-    last = text.rsplit("\n", 1)[-1].rsplit("\t", 1)[-1][-60:]  # a tab may lead to another field, or cell
-    if before is None or not last:
-        return ""
-    line_of = lambda v: " ".join(flat(v or "").split())
-    for _ in range(8):  # the application may be a little late
-        now = field_text()
-        if now is None or line_of(last) in line_of(now):
-            return ""
-        nap(0.06)
-    return f" Check it: the field does not show {last!r}."
 
 
 # -------------------------------------------------------------- windows ----
