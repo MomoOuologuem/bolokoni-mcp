@@ -1,6 +1,6 @@
 {
   "name": "bolokoni-mcp",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "MCP server that lets an AI assistant use your desktop: macOS, Windows, GNOME and KDE Plasma",
   "keywords": [
     "mcp",

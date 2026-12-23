@@ -45,7 +45,7 @@ Bolokoni is written in Python (3.9 or later). The short way is npm, with [Node.j
 npx -y bolokoni-mcp
 ```
 
-It looks for Python itself. On its own the command shows nothing: it waits for an assistant ([connect one](#connect-it-to-claude-desktop)). `npx` takes the newest version when it starts: write `bolokoni-mcp@0.3.0` to stay on one.
+It looks for Python itself. On its own the command shows nothing: it waits for an assistant ([connect one](#connect-it-to-claude-desktop)). `npx` takes the newest version when it starts: write `bolokoni-mcp@0.3.1` to stay on one.
 
 Without Node.js, take the source. The examples below use `/path/to/bolokoni-mcp` for the folder you get.
 
