@@ -1,0 +1,251 @@
+"""Unit tests for bolokoni's pure logic: no desktop, no permissions needed.
+
+Covers normalization, element matching and geometry helpers shared by both
+platforms. Run with:  python3 tests/test_logic.py
+"""
+import ctypes
+import os
+import sys
+import types
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from bolokoni_mcp import i18n
+from bolokoni_mcp.util import ZoomView, norm, match_elements, best_rank_only, WEAK_ROLES, ROLE_KINDS
+
+MAC = sys.platform == "darwin"  # its server can only be loaded there
+if MAC:
+    from bolokoni_mcp.macos import _matches as macos_matches
+    from bolokoni_mcp.macos import KINDS as MACOS_KINDS, HOTKEYS as MACOS_HOTKEYS
+
+
+class FakeElement:
+    """Minimal stand-in for bolokoni_mcp.macos.Element with role/name/box."""
+
+    def __init__(self, role, name, box=None):
+        self.role = role
+        self.name = name
+        self.box = box
+        self.enabled = True
+
+    def describe(self):
+        return f'{self.role} "{self.name}"'
+
+
+class TestNormalization(unittest.TestCase):
+    """_norm folds accents, case and whitespace (shared util.norm)."""
+
+    def test_plain(self):
+        self.assertEqual(norm("Save As…"), "save as")
+        self.assertEqual(norm("Downloads"), "downloads")
+
+    def test_accents(self):
+        self.assertEqual(norm("Enregistrer sous…"), "enregistrer sous")
+        self.assertEqual(norm("Éléments"), "elements")
+
+    def test_whitespace(self):
+        self.assertEqual(norm("  Hello   World  "), "hello world")
+
+    def test_empty(self):
+        self.assertEqual(norm(""), "")
+        self.assertEqual(norm(None), "")
+
+    def test_punctuation(self):
+        self.assertEqual(norm("File > Open"), "file > open")
+
+
+@unittest.skipUnless(MAC, "macOS")
+class TestElementMatching(unittest.TestCase):
+    """_matches ranks elements: exact name > starts-with > contains."""
+
+    def test_exact_name_wins(self):
+        items = [
+            FakeElement("button", "Quitter"),
+            FakeElement("button", "Fermer"),
+        ]
+        found = macos_matches(items, "quitter", "button")
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0][1].name, "Quitter")
+
+    def test_starts_with_also_matches(self):
+        """'Quitter l'app' starts with 'quitter', so it also matches at rank 1."""
+        items = [
+            FakeElement("button", "Quitter"),
+            FakeElement("button", "Quitter l'app"),
+        ]
+        found = macos_matches(items, "quitter", "button")
+        names = [e.name for _r, e in found]
+        self.assertEqual(names, ["Quitter", "Quitter l'app"])
+        self.assertEqual(found[0][0], 0)
+        self.assertEqual(found[1][0], 1)
+
+    def test_starts_with(self):
+        items = [
+            FakeElement("button", "Ouvrir"),
+            FakeElement("button", "Fermer"),
+        ]
+        found = macos_matches(items, "ouv", "button")
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0][1].name, "Ouvrir")
+
+    def test_contains(self):
+        items = [
+            FakeElement("button", "Enregistrer"),
+            FakeElement("button", "Exporter"),
+        ]
+        found = macos_matches(items, "regis", "button")
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0][1].name, "Enregistrer")
+
+    def test_role_filter(self):
+        items = [
+            FakeElement("button", "Quitter"),
+            FakeElement("menu item", "Quitter"),
+        ]
+        found = macos_matches(items, "quitter", "button")
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0][1].role, "button")
+
+    def test_empty_query_returns_all(self):
+        items = [
+            FakeElement("button", "A"),
+            FakeElement("button", "B"),
+        ]
+        found = macos_matches(items, "", "button")
+        self.assertEqual(len(found), 2)
+
+    def test_no_match(self):
+        items = [FakeElement("button", "Quitter")]
+        found = macos_matches(items, "zzz", "button")
+        self.assertEqual(found, [])
+
+
+@unittest.skipUnless(MAC, "macOS")
+class TestRoleKinds(unittest.TestCase):
+    """KINDS maps friendly role names to accessibility roles."""
+
+    def test_button_kinds(self):
+        self.assertEqual(MACOS_KINDS["push button"], "button")
+        self.assertEqual(MACOS_KINDS["check box"], "checkbox")
+
+
+@unittest.skipUnless(MAC, "macOS")
+class TestHotkeys(unittest.TestCase):
+    """HOTKEYS maps names to combos."""
+
+    def test_known_hotkeys(self):
+        self.assertEqual(MACOS_HOTKEYS["copy"], "cmd+c")
+        self.assertEqual(MACOS_HOTKEYS["paste"], "cmd+v")
+        self.assertEqual(MACOS_HOTKEYS["select all"], "cmd+a")
+
+    def test_all_have_combos(self):
+        for name, combo in MACOS_HOTKEYS.items():
+            self.assertIsInstance(name, str)
+            self.assertIsInstance(combo, str)
+            self.assertIn("+", combo)  # all are modifier combos
+
+
+class TestUtilNorm(unittest.TestCase):
+    """Shared norm() folding."""
+
+    def test_accents_and_case(self):
+        self.assertEqual(norm("Save As…"), "save as")
+        self.assertEqual(norm("Éléments"), "elements")
+
+    def test_trailing_dot_stripped(self):
+        self.assertEqual(norm("Enregistrer sous…"), "enregistrer sous")
+
+    def test_none_and_empty(self):
+        self.assertEqual(norm(None), "")
+        self.assertEqual(norm(""), "")
+
+    def test_signs_that_are_not_seen(self):
+        self.assertEqual(norm("Fi\u200bre\u00adfox \u200eWeb"), "firefox web")
+        self.assertEqual(norm("Fermer l\u2019onglet"), "fermer l'onglet")
+        self.assertEqual(norm("Ouvrir\u00a0: Mali"), "ouvrir : mali")
+
+
+class TestLanguagesOfWindows(unittest.TestCase):
+    """What the settings of Windows say, with stand-ins for them."""
+
+    def languages(self, listed, menus):
+        key = mock.MagicMock()
+        store = types.SimpleNamespace(HKEY_CURRENT_USER=1, OpenKey=mock.Mock(return_value=key) if listed else mock.Mock(side_effect=OSError),
+                                      QueryValueEx=lambda k, name: (listed, 7))
+        system = types.SimpleNamespace(kernel32=types.SimpleNamespace(GetUserDefaultUILanguage=lambda: menus))
+        with mock.patch.dict(sys.modules, winreg=store), mock.patch.object(ctypes, "windll", system, create=True):
+            return i18n._windows_languages()
+
+    def test_the_list_of_the_user_comes_first(self):
+        self.assertEqual(self.languages(["bm-Latn-ML", "fr-FR"], 0x0409), ["bm-Latn-ML", "fr-FR", "en_US"])
+
+    def test_no_list(self):
+        self.assertEqual(self.languages(None, 0x040C), ["fr_FR"])
+
+
+class TestZoomView(unittest.TestCase):
+    """Pixels of an enlarged image, brought back to those of the screenshot."""
+
+    def setUp(self):
+        self.zoom = ZoomView()
+        self.zoom.shown((100, 50, 260, 150), (1280, 800))
+
+    def test_its_pixels(self):
+        got = self.zoom.plain("click", {"x": 640, "y": 400, "in_zoom": True, "button": "right"})
+        self.assertEqual(got, {"x": 180, "y": 100, "button": "right"})
+        got = self.zoom.plain("drag", {"from_x": 0, "from_y": 0, "to_x": 1280, "to_y": 800, "in_zoom": "true"})
+        self.assertEqual(got, {"from_x": 100, "from_y": 50, "to_x": 260, "to_y": 150})
+
+    def test_other_calls_are_left_alone(self):
+        for name, args in (("click", {"x": 5, "y": 6}), ("click", {"x": 5, "y": 6, "in_zoom": False}), ("type_text", {"text": "x", "in_zoom": True})):
+            self.assertEqual(self.zoom.plain(name, args), args)
+
+    def test_mistakes(self):
+        with self.assertRaises(ValueError):
+            self.zoom.plain("click", {"x": 1281, "y": 10, "in_zoom": True})
+        with self.assertRaises(ValueError):
+            ZoomView().plain("click", {"x": 1, "y": 1, "in_zoom": True})
+
+    def test_size(self):
+        self.assertEqual(self.zoom.larger(320, 200), (1280, 800))
+        self.assertEqual(self.zoom.larger(10, 4), (80, 32))  # eight times at most
+        self.assertEqual(self.zoom.larger(2560, 100), (1280, 50))
+
+
+class TestUtilMatchElements(unittest.TestCase):
+    """Shared match_elements() ranking."""
+
+    def test_exact_wins(self):
+        items = [
+            FakeElement("button", "Quitter"),
+            FakeElement("button", "Fermer"),
+        ]
+        found = match_elements(items, "quitter", "button")
+        self.assertEqual(found[0][1].name, "Quitter")
+
+    def test_role_filter(self):
+        items = [
+            FakeElement("button", "Quitter"),
+            FakeElement("menu item", "Quitter"),
+        ]
+        found = match_elements(items, "quitter", "button")
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0][1].role, "button")
+
+    def test_best_rank_only(self):
+        items = [
+            FakeElement("button", "Quitter"),
+            FakeElement("button", "Quitter l'app"),
+            FakeElement("button", "Fermer"),
+        ]
+        found, best = best_rank_only(items, "quitter", "button")
+        self.assertEqual(best, 0)
+        names = [e.name for _r, e in found]
+        self.assertIn("Quitter", names)
+        self.assertIn("Quitter l'app", names)
+
+
+if __name__ == "__main__":
+    unittest.main()
