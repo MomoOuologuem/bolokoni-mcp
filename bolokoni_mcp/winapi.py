@@ -304,7 +304,7 @@ def move(x, y):
 
 
 def button(name, down, at=None):
-    """at: the real pixel where the pointer was put. If the user has touched the mouse since, it goes back there as it presses."""
+    """at: the real pixel where the pointer was put. If the user has touched the mouse since, it goes back there at the same instant."""
     if user32.GetSystemMetrics(23):  # the user has exchanged the buttons
         name = {"left": "right", "right": "left"}.get(name, name)
     press, release = BUTTONS[name]

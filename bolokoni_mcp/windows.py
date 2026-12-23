@@ -24,7 +24,7 @@ from .util import ZoomView, match_elements, norm
 from .workflow import SequenceEngine
 
 MAX_WIDTH = int(os.environ.get("BOLOKONI_MAX_WIDTH", "1280"))
-JPEG_QUALITY = 0.7
+JPEG_QUALITY = float(os.environ.get("BOLOKONI_JPEG_QUALITY", "0.7"))
 SETTLE = float(os.environ.get("BOLOKONI_SETTLE", "0.3"))
 GLIDE = float(os.environ.get("BOLOKONI_GLIDE", "0.35"))  # longest pointer movement, in seconds
 
@@ -151,7 +151,7 @@ def click_at(x, y, button="left", clicks=1, held=()):
         for _ in range(clicks):
             w.button(button, True, (x, y))
             time.sleep(0.02)
-            w.button(button, False)
+            w.button(button, False, (x, y))
             nap(0.05)
     finally:
         for vk in reversed(held):
@@ -195,7 +195,7 @@ def t_drag(args):
         slide(a, b, max(0.2, min(5.0, float(args.get("duration", 0.4)))))
         nap(0.08)
     finally:
-        w.button(button, False)
+        w.button(button, False, b)
         for vk in reversed(held):
             w.key(vk, False)
     w.digested(1.5)
@@ -784,8 +784,19 @@ def labels(found):
     return lines
 
 
+_described = set()  # windows that have told at least once what they hold
+
+
 def t_find_elements(args):
-    found = [e for _r, e in match_elements(elements(scope(args.get("app") or "")[1]), args.get("name") or "", args.get("role") or "")]
+    def look():
+        return [e for _r, e in match_elements(elements(hwnds), args.get("name") or "", args.get("role") or "")]
+    hwnds = scope(args.get("app") or "")[1]
+    found, end = look(), time.monotonic() + 1.5
+    if not (args.get("name") or args.get("role") or hwnds[-1] in _described):
+        while len(found) < 8 and time.monotonic() < end:  # one that has just opened may only know its title bar
+            nap(0.15)
+            found = look()
+        _described.add(hwnds[-1])
     if not args.get("app"):
         note()
     seen = [e for e in found if not e.away]
