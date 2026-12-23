@@ -1,51 +1,56 @@
-# The npm package on Linux: does its launcher find the Python of the system, and start the server?
-name: npm on Linux
+# The package as npm gives it: does it start, and act on a desktop?
+name: Package from npm
 
 on:
   push:
     branches: [test-windows]
-    paths: [.github/workflows/npm.yml]
+    paths: [.github/workflows/npm.yml, .github/npm_try.py]
 
 permissions:
   contents: read
 
 jobs:
-  linux:
+  windows:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-22.04]
+        os: [windows-2022, windows-2025, windows-11-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-        with: {ref: main, path: main}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13"}
+      - run: node --version; npm --version; python .github/npm_try.py desktop notepad
+
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
       - uses: actions/checkout@v4
-        with: {path: branch}
-      - name: The package, as it will be published
-        run: |
-          cp -R branch/bin branch/package.json main/
-          cp branch/tests/test_npm.py main/tests/
-          node --version; npm --version; /usr/bin/python3 --version; python3 --version; which python3
-      - name: What it says when the libraries of GNOME are missing
-        working-directory: main
-        run: node bin/bolokoni-mcp.js < /dev/null || echo "ended with $?"
-      - name: Install them, as the README says
+      - name: Install what the README asks for
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq python3-gi python3-gi-cairo python3-pil python3-numpy gir1.2-atspi-2.0 gir1.2-gtk-3.0 gir1.2-gst-plugins-base-1.0 gstreamer1.0-pipewire gstreamer1.0-plugins-base > /dev/null
-      - name: The tests of the package
-        working-directory: main
-        run: /usr/bin/python3 tests/test_npm.py -v
-      - name: Through npx, with nothing said about Python
-        working-directory: main
+      - name: Start
+        run: node --version; npm --version; /usr/bin/python3 .github/npm_try.py start
+      - name: On a GNOME desktop without a screen
+        if: matrix.os == 'ubuntu-24.04'
         run: |
-          npm pack --silent --pack-destination "$RUNNER_TEMP"
-          mkdir "$RUNNER_TEMP/empty" && cd "$RUNNER_TEMP/empty"
-          printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' > ../asked
-          npx -y --package="$RUNNER_TEMP/bolokoni-mcp-0.3.0.tgz" bolokoni-mcp < ../asked > ../said; echo "ended with $?"
-          python3 -c "
-          import json, os
-          for line in open(os.environ['RUNNER_TEMP'] + '/said', encoding='utf-8'):
-              r = json.loads(line)['result']
-              print(r.get('serverInfo') or str(len(r['tools'])) + ' tools')"
+          sudo apt-get install -y -qq --no-install-recommends gnome-shell pipewire wireplumber at-spi2-core gnome-text-editor gsettings-desktop-schemas dbus-user-session > /dev/null
+          export XDG_RUNTIME_DIR=$(mktemp -d) XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=GNOME LIBGL_ALWAYS_SOFTWARE=1
+          chmod 700 $XDG_RUNTIME_DIR
+          cat > /tmp/session.sh <<'IN'
+          pipewire & wireplumber &
+          sleep 1
+          gnome-shell --headless --virtual-monitor 1280x800 --wayland-display wayland-0 --no-x11 > /tmp/shell.log 2>&1 &
+          sleep 10
+          export WAYLAND_DISPLAY=wayland-0
+          timeout 150 /usr/bin/python3 .github/npm_try.py desktop "Text Editor"; code=$?
+          tail -15 /tmp/shell.log; exit $code
+          IN
+          dbus-run-session -- bash /tmp/session.sh
