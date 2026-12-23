@@ -1,0 +1,45 @@
+{
+  "name": "bolokoni-mcp",
+  "version": "0.3.0",
+  "description": "MCP server that lets an AI assistant use your desktop: macOS, Windows, GNOME and KDE Plasma",
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "modelcontextprotocol",
+    "computer-use",
+    "desktop",
+    "automation",
+    "accessibility",
+    "macos",
+    "windows",
+    "gnome",
+    "kde",
+    "wayland"
+  ],
+  "homepage": "https://github.com/MomoOuologuem/bolokoni-mcp#readme",
+  "bugs": {
+    "url": "https://github.com/MomoOuologuem/bolokoni-mcp/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MomoOuologuem/bolokoni-mcp.git"
+  },
+  "license": "MIT",
+  "bin": {
+    "bolokoni-mcp": "bin/bolokoni-mcp.js"
+  },
+  "files": [
+    "bin/bolokoni-mcp.js",
+    "bolokoni.py",
+    "bolokoni_mcp/*.py",
+    "SECURITY.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "os": [
+    "darwin",
+    "linux",
+    "win32"
+  ]
+}

@@ -161,7 +161,7 @@ class App:
         self.start = 0
         self.start = len(self.events())
 
-    def heard(self, kind, test=lambda e: True, seconds=2.5):
+    def heard(self, kind, test=lambda e: True, seconds=8):  # the machine may stop for a few seconds
         return until(lambda: next((e for e in reversed(self.events(kind)) if test(e)), None), seconds)
 
     def close(self):
@@ -290,6 +290,10 @@ $tree = Put TreeView 555 40 150 160 @{}; $m = $tree.Nodes.Add('Mali'); foreach (
 $tabs = Put TabControl 555 215 310 150 @{}; foreach ($n in 'Un', 'Deux') { $p = New-Object System.Windows.Forms.TabPage $n; $q = New-Object System.Windows.Forms.Button -Property @{ Text = "Dans $n"; Left = 20; Top = 20; Width = 110 }; $q.Add_Click({ param($s, $a) Say 'click' $s.Text }); $p.Controls.Add($q); $tabs.TabPages.Add($p) }
 $panel = Put Panel 555 380 310 200 @{ AutoScroll = $true; BorderStyle = 'FixedSingle' }; $q = New-Object System.Windows.Forms.Button -Property @{ Text = 'Tout en bas'; Left = 20; Top = 900; Width = 140 }; $q.Add_Click({ Say 'click' 'Tout en bas' }); $panel.Controls.Add($q)
 $list.Add_MouseWheel({ param($s, $a) Say 'wheel' '' $a.Delta })
+$run = Put Button 720 40 110 28 @{ Text = 'Fuyant' }; $run.Add_Click({ Say 'click' 'Fuyant' }); $timer = New-Object System.Windows.Forms.Timer -Property @{ Interval = 20 }
+$timer.Add_Tick({ $p = [System.Windows.Forms.Cursor]::Position; if ([Math]::Abs($p.X - $script:from.X) + [Math]::Abs($p.Y - $script:from.Y) -gt 6) { $timer.Stop(); $run.Top += 45 } })
+$c = Put Button 720 170 110 28 @{ Text = 'Armer' }; $c.Add_Click({ $script:from = [System.Windows.Forms.Cursor]::Position; $timer.Start(); Say 'click' 'Armer' })
+$c = Put Button 720 135 110 28 @{ Text = 'Lent' }; $c.Add_Click({ Say 'click' 'Lent'; [System.Threading.Thread]::Sleep(3000) })
 [System.Windows.Forms.Application]::Run($f)
 '''
 
@@ -569,6 +573,16 @@ def group_forms(b, blurred=False):
     os.environ.pop("BLURRED", None)
     by_name(b, app, "Cible Forms")
     picture(group)
+    app.mark()
+    b("click_element", name="Armer", app="Cible Forms", agent="Awa")
+    said = b("click_element", name="Fuyant", app="Cible Forms", agent="Awa")
+    check("a button that moves while the pointer is on its way", app.heard("click", lambda e: e["n"] == "Fuyant", 3), said)
+    b("click_element", name="Lent", app="Cible Forms", agent="Awa")
+    try:
+        said = b("type_text", text="perdu", agent="Awa")
+    except Refused as e:
+        said = str(e)
+    check("nothing is typed on a button, even if its application is busy", "nothing was typed" in said, f"{b.took:.1f} s: {said}")
     for path in ("Fichier > Nouveau", "Fichier > Enregistrer sous", "Fichier > R\u00e9cents > Kayes.txt"):
         app.mark()
         try:
