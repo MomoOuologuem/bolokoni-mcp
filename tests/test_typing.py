@@ -1,5 +1,5 @@
-"""How the Windows backend types, against fields that behave like those of real applications: some lose letters, others change them
-on purpose. Windows itself is replaced by a stand-in, so this runs on every system and touches nothing."""
+"""How the Windows backend types and clicks, against fields that behave like those of real applications: some lose letters, others change
+them on purpose. Windows itself is replaced by a stand-in, so this runs on every system and touches nothing."""
 import os
 import random
 import re
@@ -537,11 +537,67 @@ class Nowhere(Typing):
             self.types(Field(), "Bamako\n")
         self.assertEqual(FIELD.pressed, [])
 
+    def test_nothing_on_a_button_of_a_busy_application(self):
+        asked = []
+
+        def busy():
+            asked.append(CLOCK.now)
+            if len(asked) < 3:
+                raise OSError("it cannot tell yet")
+            return 'button "Payer"'
+        with mock.patch.object(WINDOWS.w.UI, "not_a_field", busy), self.assertRaisesRegex(RuntimeError, 'nothing was typed.*button "Payer"'):
+            self.types(Field(), "Bamako ")
+        self.assertEqual(FIELD.pressed, [])
+
+    def test_nothing_in_an_application_that_hangs(self):
+        with mock.patch.object(WINDOWS.w, "digested", lambda *_: False), self.assertRaisesRegex(RuntimeError, "nothing was typed: Cible - Essai does not answer"):
+            self.types(Field(), "Bamako")
+        self.assertEqual(FIELD.pressed, [])
+
+    def test_an_application_that_never_tells(self):
+        with mock.patch.object(WINDOWS.w.UI, "not_a_field", mock.Mock(side_effect=OSError)):
+            self.types(Field(), "Bamako")
+
     def test_a_window_comes_in_front(self):
         field = Field()
         with mock.patch.object(WINDOWS.w, "foreground", lambda: 2 if len(field.pressed) == 7 else 1), self.assertRaisesRegex(RuntimeError, "stopped after 7 of 37"):
             self.types(field, PHRASE)
         self.assertEqual(field.text, PHRASE[:7])
+
+
+class Moving(unittest.TestCase):
+    """What slides in, like a list that opens, moves while the pointer is on its way to it."""
+
+    def reach(self, top, lives=1e9):
+        began, went = CLOCK.now, []
+        e = types.SimpleNamespace(away=False, node=None, box=None, describe=lambda: 'list item "Mopti"')
+        place = lambda _: (200, round(top(CLOCK.now - began)), 122, 20) if CLOCK.now - began < lives else None
+
+        def points(e):
+            e.box = place(None)
+            return [(e.box[0] + 61, e.box[1] + 10)]
+        with mock.patch.multiple(WINDOWS.w, create=True, cursor=lambda: (700, 700), move=lambda x, y: went.append((x, y)), window_at=lambda x, y: 1), \
+                mock.patch.multiple(WINDOWS.w.UI, create=True, points=points, place=place, is_at=lambda *_: True):
+            at = WINDOWS.go_to(e, [1])
+        self.assertEqual(went[-1], at)
+        return at, CLOCK.now - began
+
+    def test_a_list_that_opens(self):
+        at, _ = self.reach(lambda t: 222 + min(22, 40 * t))
+        self.assertEqual(at, (261, 254))
+
+    def test_what_stands_still_takes_no_longer(self):
+        at, took = self.reach(lambda t: 222)
+        self.assertEqual(at, (261, 232))
+        self.assertLess(took, 0.6)
+
+    def test_what_never_stops(self):
+        _, took = self.reach(lambda t: 222 + 40 * t)
+        self.assertLess(took, 3)
+
+    def test_what_a_page_makes_again_under_the_pointer(self):
+        at, _ = self.reach(lambda t: 222, lives=0.05)
+        self.assertEqual(at, (261, 232))
 
 
 class Desk:

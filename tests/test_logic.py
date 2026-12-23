@@ -6,6 +6,7 @@ platforms. Run with:  python3 tests/test_logic.py
 import ctypes
 import os
 import sys
+import time
 import types
 import unittest
 from unittest import mock
@@ -32,6 +33,29 @@ class FakeElement:
 
     def describe(self):
         return f'{self.role} "{self.name}"'
+
+
+@unittest.skipUnless(MAC, "macOS")
+class TestMovingTarget(unittest.TestCase):
+    """What slides in, like a sheet or a list that opens, moves while the pointer is on its way to it."""
+
+    def reach(self, box):
+        from bolokoni_mcp import macos
+        e = types.SimpleNamespace(node=types.SimpleNamespace(box=box), inside=(0, 0, 1000, 1000), describe=lambda: 'menu item "Mopti"')
+        went = []
+        with mock.patch.multiple(macos, _cover=lambda app, p: None, _guard_consent=lambda p: None, _cursor=lambda: macos.CGPoint(500, 500),
+                                 _post_mouse=lambda kind, p, *more: went.append((p.x, p.y))):
+            p = macos._go_to(object(), e)
+        self.assertEqual(went[-1], (p.x, p.y))
+        return p.x, p.y
+
+    def test_followed(self):
+        began = time.monotonic()
+        self.assertEqual(self.reach(lambda: (200, 222 + min(22, round(40 * (time.monotonic() - began))), 122, 20)), (261, 254))
+
+    def test_made_again_under_the_pointer(self):
+        places = [(200, 222, 122, 20)]
+        self.assertEqual(self.reach(lambda: places.pop() if places else None), (261, 232))
 
 
 class TestNormalization(unittest.TestCase):
