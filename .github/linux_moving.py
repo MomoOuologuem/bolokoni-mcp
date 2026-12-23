@@ -19,6 +19,9 @@ for gtk in ("3", "4"):
     tool("screenshot")
     print("move", tool("open_application", name=f"Cible {gtk}")[:200], flush=True)
     time.sleep(2)
+    if "No application window" in tool("find_elements"):  # GNOME starts on its overview
+        tool("key", keys="esc")
+        time.sleep(1.5)
     print("move", tool("find_elements")[:400].replace("\n", "; "), flush=True)
     print("move windows:", tool("list_windows")[:300].replace("\n", "; "), flush=True)
     r = ask("tools/call", **{"name": "screenshot", "arguments": {}})
