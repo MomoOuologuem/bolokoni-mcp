@@ -44,9 +44,16 @@ for name, cmd in (("edge", [find("Microsoft", "Edge", "Application", "msedge.exe
         print("no", name); continue
     print("=====", name, flush=True)
     L.subprocess.Popen(cmd + [site.url])
-    b("wait_for", window="Cible Web", timeout=40); b("window", window="Cible Web", action="maximize"); time.sleep(3)
+    b("wait_for", window="Cible Web", timeout=40); b("window", window="Cible Web", action="maximize"); time.sleep(1)
+    try:
+        print(b("wait_for", name="Zone A", app="Cible Web", timeout=30)[:100])
+    except L.Refused as e:
+        print(e, b("find_elements", app="Cible Web")[:1500], flush=True)
     for zone in "ABCDE":
-        print("  zone", zone, b("click_element", name=f"Zone {zone}", app="Cible Web")[:60].replace("\n", " "), flush=True)
+        try:
+            print("  zone", zone, b("click_element", name=f"Zone {zone}", app="Cible Web")[:60].replace("\n", " "), flush=True)
+        except L.Refused as e:
+            print("  zone", zone, str(e)[:200], flush=True); continue
         time.sleep(0.3); look("empty")
         for c in "ab": key(c)
         look("ab")
