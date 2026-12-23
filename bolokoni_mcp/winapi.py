@@ -1034,13 +1034,18 @@ class Automation:
         """Everything a window describes."""
         root = self.start()
         self.ready(hwnd)
-        try:
-            top = root.get(6, (W.HWND,), hwnd)
-            found = top.get(8, (c_int, P, P), 7, self.shown.at, self.wanted.at)
-        except Failed as e:
-            if not user32.IsWindow(hwnd):
-                return []
-            raise RuntimeError(f"{(window(hwnd) or {'app': 'the application'})['app']} does not answer. Use screenshot, or try again") from e
+        end = time.monotonic() + 4
+        while True:
+            try:
+                top = root.get(6, (W.HWND,), hwnd)
+                found = top.get(8, (c_int, P, P), 7, self.shown.at, self.wanted.at)
+                break
+            except Failed as e:
+                if not user32.IsWindow(hwnd):
+                    return []
+                if time.monotonic() > end:  # it was given 2 seconds at each try: a page that is still loading may need them
+                    raise RuntimeError(f"{(window(hwnd) or {'app': 'the application'})['app']} does not answer. Use screenshot, or try again") from e
+                time.sleep(0.3)
         out, rect, count = [], RECT(), found.number(3) if found else 0
         user32.GetWindowRect(hwnd, byref(rect))
         for i in range(min(count, self.LIMIT)):

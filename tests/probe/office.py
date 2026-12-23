@@ -1,5 +1,6 @@
 """Temporary. When does a new window of LibreOffice describe itself, and what brings it back when it does not?"""
 import ctypes
+import ctypes.wintypes
 import os
 import subprocess
 import sys
@@ -42,15 +43,8 @@ def count(hwnd):
         return str(e), round(time.monotonic() - t, 2)
 
 
-def frames(pids):
-    out = []
-
-    def one(hwnd, _):
-        if u.IsWindowVisible(hwnd) and w.class_of(hwnd) == "SALFRAME":
-            out.append(hwnd)
-        return True
-    u.EnumWindows(ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.wintypes.HWND, ctypes.wintypes.LPARAM)(one), 0)
-    return out
+def frames():
+    return [h for h in w._all() if w._visible(h) and w.class_of(h) == "SALFRAME"]
 
 
 def key(vk):
@@ -74,16 +68,19 @@ def quiet(hwnd, need, limit=20):
     return round(worst, 2)
 
 
-def start(n, how, app="--writer"):
-    before = set(frames(None))
+def start(n, how, load, app="--writer"):
+    before = set(frames())
     folder = tempfile.mkdtemp()
     subprocess.Popen([SOFFICE, app, "--norestore", "-env:UserInstallation=file:///" + folder.replace("\\", "/")])
     t0, hwnd = time.monotonic(), None
     while time.monotonic() - t0 < 60 and not hwnd:
-        hwnd = next((h for h in frames(None) if h not in before), None)
+        hwnd = next((h for h in frames() if h not in before), None)
         time.sleep(0.005)
     seen = time.monotonic()
-    line = [f"#{n} {how:9} window after {seen - t0:4.1f} s"]
+    if not hwnd:
+        say(f"#{n} {how} no window")
+        return
+    line = [f"#{n} {how:7} {'busy' if load else 'calm'} window after {seen - t0:4.1f} s, {w.window(hwnd)['title'][:12]!r}"]
     if how == "at once":        # what Bolokoni did at first
         line.append(f"uia {count(hwnd)}")
     if how == "quiet":
@@ -104,14 +101,14 @@ def start(n, how, app="--writer"):
     good = lambda: isinstance(count(hwnd)[0], int) and count(hwnd)[0] > 20
     if not good():
         def other():
-            u.ShowWindow(hwnd, 6)
+            u.ShowWindowAsync(hwnd, 6)
             time.sleep(0.7)
-            u.ShowWindow(hwnd, 9)
+            u.ShowWindowAsync(hwnd, 9)
 
         def away():
-            u.ShowWindow(hwnd, 0)
+            u.ShowWindowAsync(hwnd, 0)
             time.sleep(0.5)
-            u.ShowWindow(hwnd, 5)
+            u.ShowWindowAsync(hwnd, 5)
         for name, act in (("waiting 3 s", lambda: time.sleep(3)), ("root object", lambda: u.SendMessageTimeoutW(hwnd, 0x3D, 0, 0xFFFFFFE7, 2, 1000, byref(c_size_t()))),
                           ("Escape", lambda: key(0x1B)), ("F10", lambda: (key(0x79), time.sleep(0.5), key(0x1B))), ("minimized and back", other), ("hidden and shown", away),
                           ("a second window", lambda: subprocess.Popen([SOFFICE, app, "-env:UserInstallation=file:///" + folder.replace("\\", "/")]))):
@@ -130,13 +127,19 @@ def start(n, how, app="--writer"):
     time.sleep(0.5)
 
 
-import ctypes.wintypes
 w.UI.start()
-n = 0
-while time.monotonic() - BEGAN < float(sys.argv[1]):
-    for how in ("polled", "quiet", "late", "at once"):
-        n += 1
-        try:
-            start(n, how)
-        except Exception as e:
-            say(f"#{n} {how}: {e!r}")
+n = wrong = 0
+while time.monotonic() - BEGAN < float(sys.argv[1]) and wrong < 4:
+    for load in (True, False):
+        for how in ("polled", "quiet", "late", "at once"):
+            if time.monotonic() - BEGAN > float(sys.argv[1]):
+                break
+            n += 1
+            busy = [subprocess.Popen([sys.executable, "-c", "while True: pass"]) for _ in range(2 * os.cpu_count() if load else 0)]
+            try:
+                start(n, how, load)
+            except Exception as e:
+                wrong += 1
+                say(f"#{n} {how}: {e!r}")
+            for p in busy:
+                p.kill()
