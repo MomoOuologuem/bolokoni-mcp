@@ -29,7 +29,7 @@ from .i18n import say
 # These never move the pointer, type or change a window: always allowed.
 OBSERVE = frozenset({"screenshot", "inspect", "find_elements", "list_windows", "frontmost_app", "wait_for"})
 FREE = frozenset({"zoom", "cursor_position", "list_apps", "wait", "clipboard_read", "check_permissions", "status",
-                  "run_command"})
+                  "run_command", "listen"})
 # These land wherever the focus or the pixels happen to be.
 BLIND = frozenset({"click", "move_mouse", "drag", "scroll", "type_text", "key", "hotkey"})
 # These leave the pointer where they acted.
@@ -214,7 +214,7 @@ DOING = {"screenshot": "look", "inspect": "look", "zoom": "zoom", "find_elements
          "type_text": "type", "key": "keys", "hotkey": "keys", "click": "click", "click_element": "click",
          "move_mouse": "point", "drag": "drag", "scroll": "scroll", "open_application": "open", "open_url": "page",
          "wait_for": "wait", "wait": "wait", "batch": "many", "run_sequence": "many", "run_command": "command",
-         "window": "window", "background": "behind"}
+         "window": "window", "background": "behind", "listen": "listen"}
 
 
 def activity(name, args):
@@ -490,6 +490,19 @@ class Coordinator:
             replace(tmp, self._path("cursor"))
         except OSError:
             pass  # only a drawing
+
+    def voice(self, state, text=""):
+        """What the screen says to someone who speaks to Bolokoni: asking, listening or heard, or None."""
+        running, self.running = self.running, False  # no Esc in the middle of the shared state
+        try:
+            with self._state() as st:
+                st["voice"] = {"state": state, "text": text[:80], "time": time.time()} if state else None
+        except (OSError, TimeoutError) as e:
+            print(f"bolokoni: nothing is shown: {e}", file=sys.stderr)
+        self.running = running
+        if running and self._stop_time() > self.since:
+            self.running = False
+            raise Stopped
 
     def glide(self, x, y, seconds=0.3):
         """Move the cursor of the agent at work to a place, when nothing moves the pointer there."""

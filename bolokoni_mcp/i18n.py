@@ -23,6 +23,8 @@ TEXTS = {
         "command": ("running a command",), "close": ("closing", "closing {}"), "window": ("arranging a window", "arranging {}"),
         "behind": ("working in the background",), "work": ("working",), "live": ("live",), "agent": ("{} agent",), "agents": ("{} agents",),
         "act": ("{} action",), "acts": ("{} actions",), "using": ("Bolokɔni is using your computer",),
+        "listen": ("listening",), "asking": ("Allow the microphone in the window of macOS",),
+        "listening": ("Speak now, Bolokɔni is listening",), "heard": ("Heard", "Heard: “{}”"),
         "esc": ("stop", "{} to stop"), "stopped": ("Bolokɔni has stopped",)},
     "fr": {
         "look": ("regarde",), "zoom": ("regarde de près",), "read": ("lit la fenêtre",),
@@ -32,6 +34,8 @@ TEXTS = {
         "command": ("exécute une commande",), "close": ("ferme", "ferme {}"), "window": ("place une fenêtre", "place {}"),
         "behind": ("travaille en arrière-plan",), "work": ("travaille",), "live": ("en direct",), "agent": ("{} agent",), "agents": ("{} agents",),
         "act": ("{} action",), "acts": ("{} actions",), "using": ("Bolokɔni utilise votre ordinateur",),
+        "listen": ("écoute",), "asking": ("Autorisez le micro dans la fenêtre de macOS",),
+        "listening": ("Parlez, Bolokɔni vous écoute",), "heard": ("Entendu", "Entendu : « {} »"),
         "esc": ("arrêter", "{} pour arrêter"), "stopped": ("Bolokɔni est arrêté",)},
     "bm": {
         "look": ("bɛ ka filɛli kɛ",), "zoom": ("bɛ ka filɛli kɛ ka ɲɛ",), "read": ("bɛ ka finɛtiri kalan",),
@@ -44,6 +48,8 @@ TEXTS = {
         "work": ("bɛ ka baara kɛ",), "live": ("baara la",),
         "agent": ("baarakɛla {}",), "agents": ("baarakɛla {}",), "act": ("wale {}",), "acts": ("wale {}",),
         "using": ("Bolokɔni bɛ ka baara kɛ ni i ka ɔridinatɛri ye",),
+        "listen": ("bɛ ka lamɛnni kɛ",), "asking": ("Sira di mikoro ma finɛtiri kɔnɔ",),
+        "listening": ("Kuma sisan, Bolokɔni bɛ ka i lamɛn",), "heard": ("A y'a mɛn", "A y'a mɛn: « {} »"),
         "esc": ("a jɔ", "{} digi walasa ka a jɔ"), "stopped": ("Bolokɔni jɔra",)},
 }
 
@@ -51,10 +57,11 @@ _VOWELS = dict(zip("aeiɛuoɔ", "ߊߋߌߍߎߏߐ"))
 _CONSONANTS = {"gb": "ߜ", "b": "ߓ", "p": "ߔ", "t": "ߕ", "j": "ߖ", "c": "ߗ", "d": "ߘ", "r": "ߙ", "s": "ߛ", "g": "ߜ߭",
                "f": "ߝ", "k": "ߞ", "l": "ߟ", "m": "ߡ", "ɲ": "ߢ", "n": "ߣ", "h": "ߤ", "w": "ߥ", "y": "ߦ", "z": "ߖ߭", "ŋ": "ߒ"}
 _NASAL = "\u07f2"
+_SIGNS = {",": "\u07f8", "!": "\u07f9", "'": "\u07f4", "\u2019": "\u07f4"}
 
 
 def to_nko(s):
-    """Bamanankan in the N'Ko script, from its Latin spelling. Leaves {} and signs as they are."""
+    """Bamanankan in the N'Ko script, from its Latin spelling. Leaves {} and the signs it does not have as they are."""
     out, i, s = [], 0, s.lower()
     while i < len(s):
         ch, nxt = s[i], s[i + 1:i + 2]
@@ -66,7 +73,7 @@ def to_nko(s):
             out.append(_CONSONANTS[s[i:i + 2]])
             i += 1
         else:
-            out.append(_CONSONANTS.get(ch, ch))
+            out.append(_CONSONANTS.get(ch) or _SIGNS.get(ch, ch))
         i += 1
     return "".join(out)
 

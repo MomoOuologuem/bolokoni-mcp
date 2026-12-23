@@ -10,7 +10,7 @@ license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.9"
 dynamic = ["version"]
-keywords = ["mcp", "desktop", "automation", "wayland", "gnome", "kde", "macos", "accessibility", "screen-control"]
+keywords = ["mcp", "desktop", "automation", "wayland", "gnome", "kde", "macos", "accessibility", "screen-control", "voice", "bambara"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",

@@ -25,6 +25,7 @@
 | Put a window on the left or right half of the screen | yes | yes | yes | yes |
 | Wait for a window or text to appear | yes | yes | yes | yes |
 | Work in a window that stays [in the background](#in-the-background) | yes | no | no | no |
+| Orders [spoken in Bamanankan](#voice), understood without the Internet | yes | no | no | no |
 | Breathing green border while Bolokoni uses the screen | yes | yes | yes | yes |
 | **Esc** stops the assistant, even in the middle of an action | yes | yes | no | no |
 | Several agents at once (turns, messages, shared tasks) | yes | yes | yes | yes |
@@ -45,7 +46,7 @@ Bolokoni is written in Python (3.9 or later). The short way is npm, with [Node.j
 npx -y bolokoni-mcp
 ```
 
-It looks for Python itself. On its own the command shows nothing: it waits for an assistant ([connect one](#connect-it-to-claude-desktop)). `npx` takes the newest version when it starts: write `bolokoni-mcp@0.3.1` to stay on one.
+It looks for Python itself. On its own the command shows nothing: it waits for an assistant ([connect one](#connect-it-to-claude-desktop)). `npx` takes the newest version when it starts: write `bolokoni-mcp@0.4.0` to stay on one.
 
 Without Node.js, take the source. The examples below use `/path/to/bolokoni-mcp` for the folder you get.
 
@@ -188,6 +189,8 @@ Optional environment variables:
 
 **`run_command`** — Run a shell command as your user (Linux).
 
+**`listen`** — Hear one sentence spoken in Bamanankan (macOS), see [Voice](#voice).
+
 **`check_permissions`** — Check Accessibility / Screen Recording permissions (macOS). Windows asks for none: there it is the same as `status`.
 
 **`status`** — Session state: platform, permissions, lock state, screen size, server version.
@@ -229,6 +232,20 @@ Bolokoni works in French (`fr`), Bamanankan (`bm`), N'Ko (`nqo`) and English (`e
 - Whatever the setting, you can type, search and name agents in any of these scripts: `ɛ`, `ɔ`, `ɲ`, `ŋ`, French accents and N'Ko with its tone marks. Names on the screen are found with or without accents and tone marks.
 
 The N'Ko texts are the Bamanankan ones written in the N'Ko script, without tone marks. Corrections from native readers are welcome: all the texts are in `bolokoni_mcp/i18n.py`.
+
+## Voice
+
+On macOS, you can give your orders aloud in Bamanankan. Ask the assistant in the chat: "listen to me". A sound tells you to speak, the title of the green border shows what was understood, and the assistant does it as if you had written it. To go on without the keyboard, ask it to keep listening until you say *a banna*.
+
+**`listen`** — Listen to one sentence, and return it as text with the closest known order. `seconds`: how long to wait for the first word (15, at most 30). `expect`: the answers expected, such as `["ɔwɔ", "ayi"]`. `install`: see below.
+
+- **Nothing is installed until you ask for it.** The first time, the assistant tells you what is needed: one download of about 480 MB. If you agree, it goes to `~/Library/Application Support/bolokoni/voice`. Delete that folder to remove the voice. While you use it, it takes about 1 GB of memory, given back after ten minutes without an order.
+- **Your voice stays on your Mac.** It is understood there, without the Internet, by [soloni](https://huggingface.co/RobotsMali/soloni-114m-tdt-ctc-v3), a model made by RobotsMali (licence CC BY 4.0). The sound is erased as soon as it is understood; only the text goes to the assistant.
+- **macOS asks you once** if "Bolokɔni" may use the microphone. This is a small application that Bolokoni makes on your Mac, because macOS gives the microphone to applications only. It rings when it opens the microphone and when it closes it. After an update that changes it, macOS asks again.
+- **It makes mistakes.** On the public test of the model, one word in three is wrong. Short orders do better: in a first trial, with one person in a quiet room, 18 orders out of 20 were understood, 2 had to be said again, and none was taken for another. The assistant is told to say what it understood, to ask again when it is not sure, and to wait for your yes in the chat before it sends, pays or erases anything.
+- **Speak close to the Mac**, alone, and stop for a second at the end. Other voices in the room are its main difficulty: it cannot tell yours from them. Esc closes the microphone.
+
+It does not understand French, English or other languages yet. The orders it knows are at the top of `bolokoni_mcp/voice.py`: they only help it to be sure, any other sentence is written down too. Better ways to say them are welcome.
 
 ## In the background
 
@@ -305,7 +322,7 @@ Unit tests for the pure logic (normalization, element matching) — no desktop n
 python3 tests/test_agents.py
 ```
 
-Several agents: turns, messages, tasks, and two real servers side by side. It does not touch your desktop either. `tests/test_workflow.py` does the same for `run_sequence`, `tests/test_typing.py` for the way text is typed on Windows, against imitations of real applications, `tests/test_linux.py` for what is particular to Linux, and `tests/test_npm.py` for the npm package.
+Several agents: turns, messages, tasks, and two real servers side by side. It does not touch your desktop either. `tests/test_workflow.py` does the same for `run_sequence`, `tests/test_typing.py` for the way text is typed on Windows, against imitations of real applications, `tests/test_voice.py` for the voice, without opening the microphone, `tests/test_linux.py` for what is particular to Linux, and `tests/test_npm.py` for the npm package.
 
 ```bash
 python tests/live_windows.py basics web

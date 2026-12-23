@@ -43,9 +43,9 @@ JPEG_QUALITY = float(os.environ.get("BOLOKONI_JPEG_QUALITY", "0.6"))
 SETTLE = float(os.environ.get("BOLOKONI_SETTLE", "0.3"))
 GLIDE = float(os.environ.get("BOLOKONI_GLIDE", "0.35"))  # longest pointer movement, in seconds
 
-from . import __version__ as SERVER_VERSION, i18n  # noqa: E402
+from . import __version__ as SERVER_VERSION, i18n, voice  # noqa: E402
 from .util import ZoomView, norm, match_elements, site  # noqa: E402
-from .agents import AGENT_TOOLS, INSTRUCTIONS as AGENT_INSTRUCTIONS, Coordinator, with_agent_tools  # noqa: E402
+from .agents import AGENT_TOOLS, INSTRUCTIONS as AGENT_INSTRUCTIONS, Coordinator, state_dir, with_agent_tools  # noqa: E402
 from .workflow import SequenceEngine  # noqa: E402
 
 # ------------------------------------------------------------ frameworks ----
@@ -1053,6 +1053,15 @@ def t_clipboard_read(args):
 def t_clipboard_write(args):
     subprocess.run(["/usr/bin/pbcopy"], input=args["text"], text=True, check=True)
     return "clipboard set"
+
+
+@functools.lru_cache(maxsize=None)
+def _voice():
+    return voice.Voice(state_dir(), COORD.voice, i18n.language())
+
+
+def t_listen(args):
+    return _voice().listen(args)
 
 
 def t_permissions(args):
@@ -2478,6 +2487,7 @@ TOOLS = {
     "wait": (t_wait, "Wait up to 10 seconds.", {"seconds": {"type": "number"}}, [], True, True),
     "clipboard_read": (t_clipboard_read, "Read the clipboard text.", {}, [], True, False),
     "clipboard_write": (t_clipboard_write, "Set the clipboard text.", {"text": {"type": "string"}}, ["text"], False, False),
+    "listen": (t_listen, *voice.TOOL, [], False, False),
     "check_permissions": (t_permissions, "Check Accessibility / Screen Recording permissions.", {}, [], True, False),
     "status": (t_status, "Session state: platform, permissions, lock state, screen size, server version.", {}, [], True, False),
     "batch": (t_batch, "Run several actions in ONE call, then return a screenshot (default). Each item is "
