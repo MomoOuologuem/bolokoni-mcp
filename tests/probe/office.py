@@ -1,0 +1,142 @@
+"""Temporary. When does a new window of LibreOffice describe itself, and what brings it back when it does not?"""
+import ctypes
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from ctypes import byref, c_int, c_size_t, c_void_p as P
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+from bolokoni_mcp import winapi as w
+
+SOFFICE = r"C:\Program Files\LibreOffice\program\soffice.exe"
+BEGAN = time.monotonic()
+u = w.user32
+
+
+def say(*a):
+    print(f"{time.monotonic() - BEGAN:6.1f}", *a, flush=True)
+
+
+def client(hwnd, ms=1000):
+    """Does the window give its accessible object? Its number, or 0."""
+    answer = c_size_t()
+    ok = u.SendMessageTimeoutW(hwnd, 0x3D, 0, 0xFFFFFFFC, 2, ms, byref(answer))
+    if ok and answer.value:
+        given = P()
+        if w.oleacc.ObjectFromLresult(answer.value, byref(w.GUID("618736E0-3C3D-11CF-810C-00AA00389B71")), 0, byref(given)) >= 0 and given.value:
+            w.Com(given.value)
+        return answer.value
+    return 0 if ok else -1
+
+
+def count(hwnd):
+    root = w.UI.start()
+    t = time.monotonic()
+    try:
+        top = root.get(6, (w.W.HWND,), hwnd)
+        found = top.get(8, (c_int, P, P), 7, w.UI.shown.at, w.UI.wanted.at)
+        return found.number(3) if found else 0, round(time.monotonic() - t, 2)
+    except OSError as e:
+        return str(e), round(time.monotonic() - t, 2)
+
+
+def frames(pids):
+    out = []
+
+    def one(hwnd, _):
+        if u.IsWindowVisible(hwnd) and w.class_of(hwnd) == "SALFRAME":
+            out.append(hwnd)
+        return True
+    u.EnumWindows(ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.wintypes.HWND, ctypes.wintypes.LPARAM)(one), 0)
+    return out
+
+
+def key(vk):
+    for up in (0, 2):
+        u.keybd_event(vk, 0, up, 0)
+        time.sleep(0.05)
+
+
+def quiet(hwnd, need, limit=20):
+    """Wait until the window answers at once for a while: it is done with its start."""
+    end, since, worst = time.monotonic() + limit, time.monotonic(), 0
+    while time.monotonic() < end:
+        t, answer = time.monotonic(), c_size_t()
+        u.SendMessageTimeoutW(hwnd, 0, 0, 0, 2, 2000, byref(answer))
+        took = time.monotonic() - t
+        if took > 0.05:
+            since, worst = time.monotonic(), max(worst, took)
+        if time.monotonic() - since > need:
+            break
+        time.sleep(0.01)
+    return round(worst, 2)
+
+
+def start(n, how, app="--writer"):
+    before = set(frames(None))
+    folder = tempfile.mkdtemp()
+    subprocess.Popen([SOFFICE, app, "--norestore", "-env:UserInstallation=file:///" + folder.replace("\\", "/")])
+    t0, hwnd = time.monotonic(), None
+    while time.monotonic() - t0 < 60 and not hwnd:
+        hwnd = next((h for h in frames(None) if h not in before), None)
+        time.sleep(0.005)
+    seen = time.monotonic()
+    line = [f"#{n} {how:9} window after {seen - t0:4.1f} s"]
+    if how == "at once":        # what Bolokoni did at first
+        line.append(f"uia {count(hwnd)}")
+    if how == "quiet":
+        line.append(f"busy up to {quiet(hwnd, 0.5)} s, quiet at +{time.monotonic() - seen:.1f}")
+    if how == "late":
+        time.sleep(4)
+    asked, answers = time.monotonic(), []
+    while time.monotonic() - asked < 12:
+        got = client(hwnd)
+        if not answers or answers[-1][0] != (got > 0 or got):
+            answers.append([got > 0 or got, round(time.monotonic() - seen, 2)])
+        if got > 0:
+            break
+        time.sleep(0.05)
+    line.append(f"object {answers}")
+    line.append(f"uia {count(hwnd)}")
+    say(" | ".join(line), repr(w.window(hwnd)["title"]))
+    good = lambda: isinstance(count(hwnd)[0], int) and count(hwnd)[0] > 20
+    if not good():
+        def other():
+            u.ShowWindow(hwnd, 6)
+            time.sleep(0.7)
+            u.ShowWindow(hwnd, 9)
+
+        def away():
+            u.ShowWindow(hwnd, 0)
+            time.sleep(0.5)
+            u.ShowWindow(hwnd, 5)
+        for name, act in (("waiting 3 s", lambda: time.sleep(3)), ("root object", lambda: u.SendMessageTimeoutW(hwnd, 0x3D, 0, 0xFFFFFFE7, 2, 1000, byref(c_size_t()))),
+                          ("Escape", lambda: key(0x1B)), ("F10", lambda: (key(0x79), time.sleep(0.5), key(0x1B))), ("minimized and back", other), ("hidden and shown", away),
+                          ("a second window", lambda: subprocess.Popen([SOFFICE, app, "-env:UserInstallation=file:///" + folder.replace("\\", "/")]))):
+            u.SetForegroundWindow(hwnd)
+            act()
+            time.sleep(1.5)
+            say(f"      after {name}: object {client(hwnd)}, uia {count(hwnd)}")
+            if good():
+                break
+    pid = ctypes.wintypes.DWORD()
+    u.GetWindowThreadProcessId(hwnd, byref(pid))
+    subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid.value)], capture_output=True)
+    end = time.monotonic() + 8
+    while time.monotonic() < end and u.IsWindow(hwnd):
+        time.sleep(0.1)
+    time.sleep(0.5)
+
+
+import ctypes.wintypes
+w.UI.start()
+n = 0
+while time.monotonic() - BEGAN < float(sys.argv[1]):
+    for how in ("polled", "quiet", "late", "at once"):
+        n += 1
+        try:
+            start(n, how)
+        except Exception as e:
+            say(f"#{n} {how}: {e!r}")
