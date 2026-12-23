@@ -1,6 +1,6 @@
-"""When does LibreOffice describe its windows, and where is its insertion point? Prints, checks nothing. Temporary."""
-import ctypes, os, subprocess, sys, time, winreg
-from ctypes import POINTER, byref, c_int, c_long, c_ulong, c_void_p, wintypes as W
+"""Where is the insertion point of LibreOffice, and how fast may the Notepad of Windows 11 be typed in? Prints, checks nothing. Temporary."""
+import ctypes, os, subprocess, sys, time
+from ctypes import byref, c_int, c_long, c_size_t, c_ulong, c_void_p, wintypes as W
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import live_windows as L
@@ -16,72 +16,82 @@ def safe(f):
     except Exception as e: return f"<{type(e).__name__} {str(e)[:60]}>"
 
 
-def msaa(hwnd, what=0xFFFFFFFC):
-    p = c_void_p(); r = oleacc.AccessibleObjectFromWindow(hwnd, what, byref(w.GUID("618736E0-3C3D-11CF-810C-00AA00389B71")), byref(p))
-    if r < 0 or not p.value: return f"none {r & 0xFFFFFFFF:#x}"
-    a = w.Com(p.value); own = w.Variant(3, 0, 0, 0, 0, 0); role = w.Variant(); box = [c_long() for _ in range(4)]
-    name = safe(lambda: a.do(10, (w.Variant, c_void_p), own, byref(s := c_void_p())) and "" or w._bstr(s))
-    safe(lambda: a.do(13, (w.Variant, c_void_p), own, byref(role))); safe(lambda: a.do(22, (c_void_p,) * 4 + (w.Variant,), *[byref(b) for b in box], own))
-    return f"role {role.value & 0xFFFFFFFF:#x} children {safe(lambda: a.number(8))} name {str(name)[:40]!r} at {[b.value for b in box]}"
+def gui():
+    i = w.GuiInfo(ctypes.sizeof(w.GuiInfo)); u.GetGUIThreadInfo(u.GetWindowThreadProcessId(w.foreground(), None), byref(i)); return i
+def caret_of(i):
+    if not i.caret: return None
+    p = w.POINT(i.rect.left, i.rect.top); u.ClientToScreen(i.caret, byref(p)); return (p.x, p.y, i.rect.right - i.rect.left, i.rect.bottom - i.rect.top)
+def tell(h, m, wp=0, lp=0):
+    r = c_size_t(); ok = u.SendMessageTimeoutW(h, m, wp, lp, 2, 1000, byref(r)); return f"{ok}/{r.value:#x}"
+def by_ime():
+    i = gui(); before = caret_of(i); t = time.monotonic(); a = tell(i.focus, 0x10D); at = caret_of(gui()); ms = (time.monotonic() - t) * 1000; b = tell(i.focus, 0x10E)
+    return f"focus {w.class_of(i.focus) if i.focus else None} caret before {before} start {a} -> {at} ({ms:.1f} ms) end {b} -> {caret_of(gui())}", at
 
 
-def focused():
-    n = UI.start().get(8)
-    if not n: return "nothing"
-    has = [k for k, p in (("text", 10014), ("text2", 10024), ("value", 10002), ("legacy", 10018), ("cell", 10007)) if not isinstance(safe(lambda: n.get(16, (c_int,), p)), (str, type(None)))]
-    return f"{w.ROLES.get(n.number(21), n.number(21))} {n.text(23)[:40]!r} class {n.text(30)!r} by {n.text(40)!r} at {UI.place(n)} patterns {has}"
+def ia2(hwnd):
+    p = c_void_p(); r = oleacc.AccessibleObjectFromWindow(hwnd, 0xFFFFFFFC, byref(w.GUID("618736E0-3C3D-11CF-810C-00AA00389B71")), byref(p))
+    if r < 0: return hex(r & 0xFFFFFFFF)
+    a, s, o = w.Com(p.value), c_void_p(), c_void_p()
+    try: a.do(0, (c_void_p, c_void_p), byref(w.GUID("6D5140C1-7436-11CE-8034-00AA006009FA")), byref(s))
+    except w.Failed as e: return f"no service: {e}"
+    s = w.Com(s.value)
+    try: s.do(3, (c_void_p,) * 3, byref(w.GUID("618736E0-3C3D-11CF-810C-00AA00389B71")), byref(w.GUID("E89F726E-C4F4-4C19-BB19-B647D7FA8478")), byref(o))
+    except w.Failed as e: return f"no IAccessible2: {e}"
+    return f"IAccessible2 {w.Com(o.value).at:#x}"
 
 
-def show(tag, hwnd):
-    t = time.monotonic(); e = safe(lambda: UI.elements(hwnd)); ms = (time.monotonic() - t) * 1000
-    say(f"{tag}: {len(e) if isinstance(e, list) else e} elements in {ms:.0f} ms", [f"{x.role} {x.name[:18]}" for x in e][5:14] if isinstance(e, list) else "")
-    t = time.monotonic(); at = safe(w.caret); say(f"   caret {at} in {(time.monotonic() - t) * 1000:.0f} ms | focus: {safe(focused)}")
-
-
-def write(text):
+def write(text, pause=0.01):
     for c in text:
         if c == "\n": w.key(13, True); w.key(13, False)
         elif c == "\t": w.key(9, True); w.key(9, False)
         else: w.character(c)
-        time.sleep(0.01)
+        time.sleep(pause)
     time.sleep(0.25)
 
 
-def window_of(word, seconds=40): return L.until(lambda: L.window_named(word), seconds, 0.05)
+def stop(): subprocess.run(["taskkill", "/f", "/im", "soffice.bin", "/im", "soffice.exe"], capture_output=True); time.sleep(1.2)
 def start(what):
-    subprocess.Popen([OFFICE, what, "--norestore"]); h = window_of({"--writer": "Writer", "--calc": "Calc"}[what]); w.bring_forward(h); return h
-def stop():
-    subprocess.run(["taskkill", "/f", "/im", "soffice.bin", "/im", "soffice.exe"], capture_output=True); time.sleep(1.2)
-def screen_reader(on): u.SystemParametersInfoW(0x47, int(on), None, 2)
-def registry(on):
-    if on:
-        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\LibreOffice\Accessibility\AtToolSupport") as k: winreg.SetValueEx(k, "SupportAssistiveTechnology", 0, winreg.REG_SZ, "true")
-    else:
-        try: winreg.DeleteKey(winreg.HKEY_CURRENT_USER, r"Software\LibreOffice\Accessibility\AtToolSupport")
-        except OSError: pass
+    subprocess.Popen([OFFICE, what, "--norestore"]); h = L.until(lambda: L.window_named({"--writer": "Writer", "--calc": "Calc"}[what]), 90, 0.05); time.sleep(1.5); w.bring_forward(h); return h
 
 
-w.real_pixels(); print(L.screen(1600, 900)); time.sleep(1)
-stop(); subprocess.Popen([OFFICE, "--writer", "--norestore"]); window_of("Writer", 90); time.sleep(4); stop()  # the very first start makes the profile
-for name, before, touch in (("plain", None, 0), ("asked by hand first", None, 1), ("screen reader", lambda on: screen_reader(on), 0), ("registry", registry, 0)):
-    say(f"=== Writer, {name}")
-    if before: before(True)
-    h = start("--writer")
-    if touch:
-        r = ctypes.c_size_t()
-        for _ in range(3): say("   WM_GETOBJECT:", u.SendMessageTimeoutW(h, 0x3D, 0, 0xFFFFFFFC, 2, 3000, byref(r)), hex(r.value)); time.sleep(0.4)
-    say("   MSAA:", msaa(h))
-    for c in w._all(h)[:6]: say("   child", w.class_of(c), msaa(c))
-    show("at once", h); time.sleep(1.5); show("later", h)
-    write("Bonjour"); show("Bonjour", h); write(" le monde\nLigne deux"); show("two lines", h)
-    w.key(0x11, True); w.key(0x4E, True); w.key(0x4E, False); w.key(0x11, False); time.sleep(1.8)
-    second = w.foreground(); show("a second window", second); write("Encore"); show("typed there", second)
+def look(name, at):
+    sw, sh = w.screen_size(); L.picture(name, w.capture(0, 0, sw, sh, sw // 2, sh // 2, 0.7, dot=at and (at[0], at[1] + at[3] // 2)))
+
+
+def office():
+    say(start("--writer")); time.sleep(3); stop()
+    h = start("--writer"); say("elements", len(safe(lambda: UI.elements(h)))); say(ia2(h))
+    w.key(0x1B, True); w.key(0x1B, False); time.sleep(0.5)
+    for k, t in enumerate(("Bonjour", " le monde", "\n", "Ligne deux", " qui va jusqu'au bout de la ligne pour voir ce que fait le retour automatique de Writer, encore un peu, et encore", "\n\nFin")):
+        write(t); said, at = by_ime(); say(repr(t[:20]), said); look(f"writer-{k}", at)
+    write(" ok"); w.key(0x11, True); w.key(0x41, True); w.key(0x41, False); w.key(0x43, True); w.key(0x43, False); w.key(0x11, False); time.sleep(0.5); say("text:", repr(w.clipboard_get()))
+    stop(); h = start("--calc")
+    for k, t in enumerate(("Jour", "\t", "Awa", "\t", "Moussa", "\n", "Lundi", "\n")):
+        write(t); said, at = by_ime(); say(repr(t), said); look(f"calc-{k}", at)
     stop()
-    if before: before(False)
-for name, before in (("plain", None), ("screen reader", screen_reader)):
-    say(f"=== Calc, {name}")
-    if before: before(True)
-    h = start("--calc"); time.sleep(1); show("Calc", h)
-    for t in ("Jour", "\t", "Awa", "\t", "Moussa", "\n", "Lundi"): write(t); say(repr(t), "caret", safe(w.caret), "| focus:", safe(focused))
-    stop()
-    if before: before(False)
+
+
+def notepad():
+    text = "Le Mali sera au Top de sa technologie, 0123456789 (100 %) & \"oui\" ; if (a[0] != b{1}) \\ | ~\n\u00c9l\u00e8ve \u00e0 l\u2019\u0153uvre, \u00e7a co\u00fbte 25 \u20ac \u00ab d\u00e9j\u00e0 \u00bb\nBolok\u0254ni b\u025b baara k\u025b ni \u0272\u025bg\u025b ye\n\u07d2\u07de\u07cf \u07d3\u07ca\u07d9\u07ca\nfin"
+    b = L.Server(BOLOKONI_OVERLAY="off"); b("open_application", name="Notepad"); b("window", window="Notepad", action="left")
+    i = gui(); say("focus", w.class_of(i.focus) if i.focus else None, "in", w.class_of(w.foreground()), [w.class_of(c) for c in w._all(w.foreground())][:12], "layout", hex(w.layout() or 0))
+    packet = lambda c: w._send(w._key(0, ord(c), 4), w._key(0, ord(c), 6))
+    def once(name, send, pause):
+        b("window", window="Notepad", action="focus"); b("key", keys="ctrl+a"); b("key", keys="delete"); time.sleep(0.3); t = time.monotonic()
+        for c in text:
+            if c == "\n": w.key(13, True); w.key(13, False); time.sleep(pause)
+            else: send(c, pause)
+        took = time.monotonic() - t; time.sleep(1.5); b("key", keys="ctrl+a"); b("key", keys="ctrl+c"); time.sleep(0.3); got = w.clipboard_get().replace("\r", "\n")
+        say(f"{name}, {pause * 1000:.0f} ms: {'RIGHT' if got == text else 'WRONG'} in {took:.1f} s", "" if got == text else repr(got)[:230])
+    def alone(c, pause): packet(c); time.sleep(pause)
+    def real(c, pause): w.character(c); time.sleep(pause)
+    def careful(c, pause):
+        if w._key_of(c): w.character(c); time.sleep(0.006)
+        else: time.sleep(pause); packet(c); time.sleep(pause)
+    for name, send, pauses in (("characters alone", alone, (0.006, 0.03, 0.06)), ("real keys", real, (0.006, 0.02)), ("real keys, characters alone apart", careful, (0.015, 0.03, 0.06, 0.1))):
+        for p in pauses: safe(lambda: once(name, send, p))
+    L.picture("notepad"); b.stop()
+
+
+w.real_pixels(); w.short_sleeps(); print(L.screen(1600, 900)); time.sleep(1)
+{"office": office, "notepad": notepad}[sys.argv[1]]()

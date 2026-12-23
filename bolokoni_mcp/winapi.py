@@ -20,6 +20,7 @@ dwmapi = ctypes.WinDLL("dwmapi")
 version = ctypes.WinDLL("version")
 ole32 = ctypes.WinDLL("ole32")
 oleaut32 = ctypes.WinDLL("oleaut32")
+oleacc = ctypes.WinDLL("oleacc")
 shell32 = ctypes.WinDLL("shell32", use_last_error=True)
 
 ENUM = ctypes.WINFUNCTYPE(W.BOOL, W.HWND, W.LPARAM)
@@ -96,11 +97,13 @@ _declare(ole32, {"CLSIDFromString": (c_long, c_wchar_p, P), "CoInitializeEx": (c
 _declare(oleaut32, {"SysStringLen": (c_uint, P), "SysFreeString": (None, P), "VariantClear": (c_long, P),
                     "SafeArrayGetUBound": (c_long, P, c_uint, P), "SafeArrayAccessData": (c_long, P, P), "SafeArrayUnaccessData": (c_long, P),
                     "SafeArrayDestroy": (c_long, P)})
+_declare(oleacc, {"ObjectFromLresult": (c_long, c_size_t, P, W.WPARAM, P)})
 _declare(user32, {
     "SetProcessDpiAwarenessContext": (W.BOOL, P), "GetSystemMetrics": (c_int, c_int),
     "GetDC": (P, W.HWND), "ReleaseDC": (c_int, W.HWND, P), "FillRect": (c_int, P, P, P), "FrameRect": (c_int, P, P, P),
     "GetCursorPos": (W.BOOL, P), "SetCursorPos": (W.BOOL, c_int, c_int), "SendInput": (c_uint, c_uint, P, c_int),
-    "VkKeyScanExW": (c_short, ctypes.c_wchar, P), "MapVirtualKeyExW": (c_uint, c_uint, c_uint, P), "GetKeyboardLayout": (P, c_ulong),
+    "VkKeyScanExW": (c_short, ctypes.c_wchar, P), "MapVirtualKeyExW": (c_uint, c_uint, c_uint, P), "ToUnicodeEx": (c_int, c_uint, c_uint, P, P, c_int, c_uint, P), "GetKeyState": (c_short, c_int),
+    "GetKeyboardLayout": (P, c_ulong),
     "GetForegroundWindow": (W.HWND,), "SetForegroundWindow": (W.BOOL, W.HWND), "BringWindowToTop": (W.BOOL, W.HWND),
     "AllowSetForegroundWindow": (W.BOOL, c_ulong), "AttachThreadInput": (W.BOOL, c_ulong, c_ulong, W.BOOL),
     "GetWindowThreadProcessId": (c_ulong, W.HWND, P), "GetAncestor": (W.HWND, W.HWND, c_uint), "GetLastActivePopup": (W.HWND, W.HWND),
@@ -320,8 +323,34 @@ def key(vk, down):
     _send(_key(vk, scan, flags))
 
 
+_keys = {}
+
+
+def _key_of(c):
+    """(key, with Shift) of a character that the keyboard in use has, or None."""
+    board = layout()
+    if (board or 0) & 0x3FF in (0x04, 0x11, 0x12) or user32.GetKeyState(0x14) & 1:  # Chinese, Japanese, Korean; capitals locked
+        return None
+    if (board, c) not in _keys:
+        vk, level = vk_of_char(c)
+        if vk is not None and level in (0, 1):
+            held, out = (c_ubyte * 256)(), ctypes.create_unicode_buffer(8)
+            held[0x10] = 0x80 * level
+            if user32.ToUnicodeEx(vk, user32.MapVirtualKeyExW(vk, 0, board), held, out, 8, 4, board) != 1 or out.value != c:  # an accent that waits for its letter
+                vk = None
+        _keys[board, c] = (vk, level) if vk is not None and level in (0, 1) else None
+    return _keys[board, c]
+
+
 def character(c):
-    """One character of any script, whatever the keyboard layout."""
+    """One character of any script: with its key if the keyboard has one, as a hand does, or else the character alone."""
+    known = _key_of(c)
+    if known:
+        vk, shift = known
+        scan = user32.MapVirtualKeyExW(vk, 0, layout())
+        stroke = [_key(vk, scan, 0), _key(vk, scan, 2)]
+        _send(*([_key(0x10, 0x2A, 0)] + stroke + [_key(0x10, 0x2A, 2)] if shift else stroke))
+        return
     raw = c.encode("utf-16-le")
     units = [raw[i] | raw[i + 1] << 8 for i in range(0, len(raw), 2)]
     _send(*[_key(0, u, 4 | up) for up in (0, 2) for u in units] if len(units) == 1 else [_key(0, u, 4 | up) for u in units for up in (0, 2)])
@@ -649,6 +678,11 @@ def popups(hwnd):
     return out
 
 
+def is_shell(hwnd):
+    """Is it the taskbar, the Start menu or the desktop?"""
+    return bool(hwnd) and class_of(hwnd) in SYSTEM
+
+
 def shell_windows():
     """Taskbar, Start menu and other panels of Windows, then the desktop."""
     out = []
@@ -900,7 +934,7 @@ class Automation:
     LIMIT = 6000  # elements of a window
 
     def __init__(self):
-        self.root = None
+        self.root, self.asked = None, set()
 
     def start(self):
         if self.root:
@@ -931,9 +965,24 @@ class Automation:
         finally:
             oleaut32.VariantClear(byref(v))
 
+    def ready(self, hwnd):
+        """LibreOffice takes a moment to start, and a window that is asked about too early is never described afterwards."""
+        if hwnd in self.asked or not class_of(hwnd).startswith("SAL"):
+            return
+        end, answer = time.monotonic() + 4, c_size_t()
+        while time.monotonic() < end:
+            if user32.SendMessageTimeoutW(hwnd, 0x3D, 0, 0xFFFFFFFC, 2, 1000, byref(answer)) and answer.value:
+                given = P()
+                if oleacc.ObjectFromLresult(answer.value, byref(GUID("618736E0-3C3D-11CF-810C-00AA00389B71")), 0, byref(given)) >= 0 and given.value:
+                    Com(given.value)  # let go of it at once
+                self.asked.add(hwnd)
+                return
+            time.sleep(0.05)
+
     def elements(self, hwnd):
         """Everything a window describes."""
         root = self.start()
+        self.ready(hwnd)
         try:
             top = root.get(6, (W.HWND,), hwnd)
             found = top.get(8, (c_int, P, P), 7, self.shown.at, self.wanted.at)
@@ -1075,7 +1124,9 @@ class Automation:
     # ---- text
     def _writing(self):
         """(field that has the keyboard, its text or None)."""
-        node = self.start().get(8)
+        root = self.start()
+        self.ready(foreground())
+        node = root.get(8)
         if not node or node.number(35):  # a password
             return node, None
         return node, node.get(14, (c_int, P), 10014, byref(GUID("32EBA289-3583-42C9-9C59-3B6D9A1E9B6A")))

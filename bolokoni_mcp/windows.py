@@ -89,6 +89,7 @@ def t_screenshot(args):
     jpeg = w.capture(0, 0, sw, sh, width, height, float(args.get("quality") or JPEG_QUALITY), dot=(cx, cy), boxes=boxes)
     _scale.update(x=sw / width, y=sh / height, w=width, h=height)
     px, py = in_image(cx, cy)
+    note()
     return image(jpeg, f"Screenshot {width}x{height} px (screen {sw}x{sh}), cursor at ({px},{py}) shown as a red dot. "
                        "Use these pixel coordinates for actions, but click what has a visible name with click_element, which is exact." + lines)
 
@@ -163,10 +164,14 @@ def modifiers(names):
 def t_click(args):
     guard_self(on_screen(args["x"], args["y"]))
     before = w.foreground()
+    shell = w.is_shell(w.window_at(*on_screen(args["x"], args["y"])))
     click_at(*on_screen(args["x"], args["y"]), args.get("button", "left"), max(1, min(int(args.get("clicks", 1)), 3)), modifiers(args.get("modifiers")))
     nap(0.15)
-    return f"Clicked at ({args['x']:g},{args['y']:g})." + note() + (names_hint() if w.foreground() != before else
+    said = f"Clicked at ({args['x']:g},{args['y']:g})." + note() + (names_hint() if w.foreground() != before else
            " If it missed, do not aim again: use click_element with the visible name.")
+    if shell:
+        anything()
+    return said
 
 
 def t_move(args):
@@ -278,15 +283,20 @@ def press(held, vk):
 
 def t_key(args):
     held, vk = combo(args.get("keys") or args.get("key") or "")
-    if not (vk == 0x5B or 0x5B in held or (0x12 in held and vk == 0x09)):  # these go to Windows, not to the window
+    system = vk == 0x5B or 0x5B in held or 0x12 in held and vk == 0x09  # these go to Windows, not to the window
+    if not system:
         guard_self()
+        same_window()
         arrive()
     for _ in range(max(1, min(int(args.get("repeat", 1)), 100))):
         press(held, vk)
         nap(0.02)
     nap(0.15)
     arrive()
-    return "Pressed." + note()
+    said = "Pressed." + note()
+    if system:
+        anything()
+    return said
 
 
 def t_hotkey(args):
@@ -316,6 +326,7 @@ def arrive(settled=False):
 
 def t_type(args):
     guard_self()
+    same_window()
     text = args["text"].replace("\r\n", "\n")
     pause = max(0.0, min(float(args.get("char_delay", 0.006)), 1.0))
     front, drawn = w.foreground(), COORD.drawing()
@@ -395,6 +406,19 @@ def note():
     return f" Active window: {line(win)}."
 
 
+def anything():
+    """What was just done may bring another window in front, a little later: that will be no surprise."""
+    global _target
+    _target = None
+
+
+def same_window():
+    """Type nothing in a window that came in front by itself since the assistant last looked: it may be a console."""
+    front, used = w.window(w.foreground()), w.window(_target) if _target and w.exists(_target) else None
+    if front and used and front["exe"].lower() != used["exe"].lower() and w.root_owner(front["hwnd"]) != w.root_owner(_target):
+        raise RuntimeError(f"{line(front)} has come in front of {line(used)}: nothing was typed. Look at the screen, or bring the right window forward (window, action focus)")
+
+
 def guard_self(at=None):
     """Never act in the assistant's own window: go back to the window in use, or refuse. Nor where Windows would drop our input."""
     hwnd = w.window_at(*at) if at else w.foreground()
@@ -421,6 +445,7 @@ def find_windows(want):
 
 
 def t_list_windows(args):
+    note()
     front = w.root_owner(w.foreground())
     return "\n".join(("* " if w.root_owner(r["hwnd"]) == front else "  ") + line(r) + (" (minimized)" if r["min"] else "") for r in w.windows()) or "No window is open."
 
@@ -461,6 +486,7 @@ def t_window(args):
 
 
 def t_frontmost_app(args):
+    note()
     return line(w.window(w.foreground()))
 
 
@@ -509,7 +535,9 @@ def t_open_url(args):
     if not w.launch(url):
         raise RuntimeError("no browser opened this address")
     nap(1.0)
-    return f"Opened {url}." + note()
+    said = f"Opened {url}." + note()
+    anything()
+    return said
 
 
 # ------------------------------------------------------------- elements ----
@@ -565,6 +593,8 @@ def labels(found):
 
 def t_find_elements(args):
     found = [e for _r, e in match_elements(elements(scope(args.get("app") or "")[1]), args.get("name") or "", args.get("role") or "")]
+    if not args.get("app"):
+        note()
     seen = [e for e in found if not e.away]
     lines = labels(seen or found if args.get("name") else seen)
     if not lines:
@@ -677,7 +707,10 @@ def t_click_element(args):
     nap(0.35)
     more = "" if double or e.role not in ("list item", "tree item", "table row") or w.foreground() != before else \
         " A single click may only select it: use double=true to open it."
-    return f"Clicked {e.describe()} in {where}." + note() + more + (names_hint() if w.foreground() != before else "")
+    said = f"Clicked {e.describe()} in {where}." + note() + more + (names_hint() if w.foreground() != before else "")
+    if not win or double and win["exe"].lower() == "explorer.exe":  # the taskbar, the desktop, or a file that opens in its application
+        anything()
+    return said
 
 
 def choose(path, win, where):

@@ -54,6 +54,6 @@ jobs:
         run: |
           New-Item -Force -Path HKLM:\SOFTWARE\Policies\Microsoft\Edge | Out-Null
           Set-ItemProperty -Path HKLM:\SOFTWARE\Policies\Microsoft\Edge -Name HideFirstRunExperience -Value 1 -Type DWord
-          Get-Process WWAHost -ErrorAction SilentlyContinue | Stop-Process -Force
+          Get-Process WWAHost, wsl -ErrorAction SilentlyContinue | Stop-Process -Force
           Start-Sleep 1
       - run: python tests/live_windows.py --images --screen=1920x1080 ${{ matrix.scale }} ${{ matrix.groups }}

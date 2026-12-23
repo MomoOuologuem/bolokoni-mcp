@@ -14,7 +14,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, windows-2022]
+        include:
+          - {os: windows-2022, what: office}
+          - {os: windows-11-arm, what: notepad}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     steps:
@@ -22,8 +24,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - run: choco install libreoffice-fresh -y --no-progress --limit-output | Select-Object -Last 3
-      - run: python tests/probe.py
+      - if: matrix.what == 'office'
+        run: choco install libreoffice-fresh -y --no-progress --limit-output | Select-Object -Last 3
+      - run: |
+          Get-Process WWAHost, wsl -ErrorAction SilentlyContinue | Stop-Process -Force
+          python tests/probe.py ${{ matrix.what }} --images
 
   film:
     if: false
