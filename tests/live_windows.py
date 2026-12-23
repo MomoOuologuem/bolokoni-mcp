@@ -790,15 +790,23 @@ def group_console(b):
         subprocess.Popen(command)
         if not check(f"{name} opens", until(lambda: window_named(title), 15)):
             continue
-        time.sleep(1.0)
         b("window", window=title, action="focus", agent="Awa")
         try:
             said = b("type_text", text=f'echo {PHRASE}> "{file}"\n', agent="Awa")
         except Refused as e:
             said = f"refused: {e}"
-        got = until(lambda: os.path.exists(file) and open(file, encoding="utf-8", errors="replace").read(), 3)
+        held = lambda path: os.path.exists(path) and open(path, encoding="utf-8", errors="replace").read()
+        got = until(lambda: held(file), 5)
         check(f"{name}: the command was typed and run", (got or "").strip() == PHRASE, f"{got!r} {said}")
         picture(name)
+        secret = os.path.join(WORK, name + "-secret.txt")
+        try:
+            b("type_text", text=f"\"{sys.executable}\" -c \"import getpass; open(r'{secret}', 'w').write(getpass.getpass())\"\n", agent="Awa")
+            until(lambda: "Password" in (w.UI.field_text(200) or ""), 10)
+            said = b("type_text", text="secret42\n", agent="Awa")
+        except Refused as e:
+            said = f"refused: {e}"
+        check(f"{name}: a password that does not show", until(lambda: held(secret), 5) == "secret42" and "Check it" not in said, f"{b.took:.1f} s: {said}")
         b("window", window=title, action="close", agent="Awa")
 
 

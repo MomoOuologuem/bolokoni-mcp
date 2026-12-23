@@ -186,6 +186,27 @@ class Faithful(Typing):
             def shows(self):
                 return "C:\\> " + self.text[::2]
         self.types(Console(), "dir /b")
+        with self.assertRaisesRegex(RuntimeError, "Enter was not pressed"):  # not the command that was meant
+            self.types(Console(), "dir /b\n")
+
+    def test_console_that_opens(self):
+        """It shows what was typed once it is ready. Its keys wait for it, in their order."""
+        for ready in (0.4, 1.5, 60):
+            class Opens(Field):
+                window, since = "ConsoleWindowClass", CLOCK.now + ready
+
+                def shows(self):
+                    return "C:\\> " + self.text if CLOCK.now > self.since else ""
+            self.assertNotIn("Check it", self.types(Opens(), "echo Le Mali sera au Top de sa technologie> note.txt\n"))
+
+    def test_password_in_a_console(self):
+        class Asks(Field):
+            window = "ConsoleWindowClass"
+
+            def shows(self):
+                return "Password: "
+        self.assertNotIn("Check it", self.types(Asks(), "motdepasse\n"))
+        self.assertNotIn("Check it", self.types(Asks(), "motdepasse"))
 
 
 class Lossy(Typing):

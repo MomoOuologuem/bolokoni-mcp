@@ -14,7 +14,7 @@ import math
 import os
 import threading
 import time
-from ctypes import POINTER, Structure, byref, c_float, c_int, c_long, c_size_t, c_ubyte, c_uint, c_ulong, c_ushort, c_void_p as P, c_wchar_p, sizeof
+from ctypes import Structure, byref, c_float, c_int, c_long, c_size_t, c_ubyte, c_uint, c_ulong, c_ushort, c_void_p as P, c_wchar_p
 from ctypes import wintypes as W
 
 from . import winapi as w
