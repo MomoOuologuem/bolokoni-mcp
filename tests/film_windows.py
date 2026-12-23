@@ -73,6 +73,16 @@ def close_all(exe):
             w.close(x["hwnd"])
 
 
+class Checked(RuntimeError):
+    """Google wants to know whether a person is there: only a person may answer, so the scene stops."""
+
+
+def person_wanted(b):
+    if "Validation de votre demande" in b("find_elements", name="Validation de votre demande", app="Brave") or "google.com/sorry" in b("list_windows"):
+        L.picture("google-asks")
+        raise Checked("Google asks who is there: the scene stops here, nothing is done to get past it")
+
+
 def google(b):
     """The search box of Google, once its advertisement for Chrome is put away."""
     try:
@@ -86,6 +96,16 @@ def google(b):
     b("click_element", name="Rech.", app="Brave")
 
 
+def shields_presented():
+    """Brave presents its shields once, in a bubble over the page: this new profile has seen it."""
+    path = os.path.join(os.environ["LOCALAPPDATA"], "BraveSoftware", "Brave-Browser", "User Data", "Local State")
+    with open(path, encoding="utf-8") as f:
+        state = json.load(f)
+    state.setdefault("brave", {}).setdefault("onboarding", {})["last_shields_icon_highlighted_time"] = str(int((time.time() + 11644473600) * 1e6))
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(state, f)
+
+
 def ready(b):
     """What would take time in the film: the first start of each program, and what this machine had open."""
     for x in w.windows():  # the console of GitHub
@@ -97,17 +117,18 @@ def ready(b):
     subprocess.run(["taskkill", "/f", "/im", "soffice.bin", "/im", "soffice.exe"], capture_output=True)
     time.sleep(1)
     subprocess.Popen([OFFICE, "--quickstart", "--nologo", "--norestore"])
-    for first in (True, False):  # Brave welcomes its user the first time, then speaks of its shields and Google of Chrome
+    for first in (True, False):  # Brave welcomes its user the first time, then Google speaks of Chrome
         b("open_application", name="Brave")
-        time.sleep(6)
-        L.picture(f"ready-Brave-{first}")
+        time.sleep(4)
         if not first:
             google(b)
-            b("type_text", text="Mali technologie\n", char_delay=0.02)
             time.sleep(4)
-            L.picture("ready-search")
+            google(b)
+        L.picture(f"ready-Brave-{first}")
         close_all("brave.exe")
         L.until(lambda: "brave.exe" not in subprocess.run(["tasklist"], capture_output=True, text=True).stdout.lower(), 8, 0.5)
+        if first:
+            shields_presented()
     b("open_application", name="File Explorer")
     time.sleep(1)
     close_all("explorer.exe")
@@ -120,17 +141,20 @@ def scene(awa, moussa, fatoumata):
     awa("window", window="Brave", action="right")
     google(awa)
     awa("type_text", text=SEARCH + "\n", char_delay=0.025)
-    awa("wait_for", window="monde - Recherche Google", timeout=10)  # if Google wants to know who is there, the scene stops: only a person may answer
+    awa("wait_for", window="monde - Recherche Google", timeout=10)
     time.sleep(1.2)
+    person_wanted(awa)
     L.picture("search")
-    for _ in range(3):
-        awa("scroll", x=960, y=430, direction="down", amount=3)
-        time.sleep(0.8)
+    for n in range(3):
+        awa("scroll", x=960, y=430, direction="down", amount=6)
+        time.sleep(0.9)
+        L.picture(f"results-{n}")
     awa("click_element", name="Rech.", app="Brave")
     awa("key", keys="ctrl+a")
     awa("type_text", text=SECOND + "\n", char_delay=0.02)
     awa("wait_for", window="bambara", timeout=10)
     time.sleep(1.0)
+    person_wanted(awa)
     L.picture("second-search")
     awa("scroll", x=960, y=430, direction="down", amount=2)
     time.sleep(0.8)

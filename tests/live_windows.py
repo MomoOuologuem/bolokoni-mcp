@@ -309,13 +309,14 @@ PAGE = """<!doctype html><html lang="fr"><meta charset="utf-8"><title>Cible Web<
 <p><label>Ville <select id=v><option>Bamako<option>S\u00e9gou<option>Mopti</select></label></p>
 <p><label>Notes<br><textarea id=t rows=8 cols=70></textarea></label></p>
 <div id=e contenteditable role=textbox aria-label="Brouillon" style="border:1px solid;min-height:60px;padding:6px"></div>
+<div id=f contenteditable style="border:1px solid;min-height:40px;padding:6px"></div><div id=g tabindex=0 role=group aria-label="Carte">Une carte</div>
 <canvas id=c width=600 height=200></canvas><div style="height:1800px"></div><h2 id=suite>La suite</h2><button id=z>Tout en bas</button><div style="height:300px"></div>
 <script>
 const say=(e,o)=>fetch('/log',{method:'POST',body:JSON.stringify({e,...o})});
 const at=ev=>{const r=ev.target.getBoundingClientRect();return{dx:ev.clientX-(r.left+r.width/2),dy:ev.clientY-(r.top+r.height/2),w:r.width,h:r.height}};
 for(const i of['b','z'])document.getElementById(i).onclick=ev=>say('click',{n:ev.target.textContent,...at(ev)});
 k.onclick=ev=>say('check',{v:k.checked,...at(ev)});n.oninput=()=>say('name',{n:n.value});t.oninput=()=>say('notes',{n:t.value});
-e.oninput=()=>say('draft',{n:e.innerText});v.onchange=()=>say('city',{n:v.value});c.onclick=ev=>say('canvas',{x:ev.offsetX,y:ev.offsetY,sx:ev.screenX,sy:ev.screenY,r:devicePixelRatio});
+e.oninput=()=>say('draft',{n:e.innerText});f.oninput=()=>say('free',{n:f.innerText});v.onchange=()=>say('city',{n:v.value});c.onclick=ev=>say('canvas',{x:ev.offsetX,y:ev.offsetY,sx:ev.screenX,sy:ev.screenY,r:devicePixelRatio});
 onscroll=()=>{clearTimeout(window.q);window.q=setTimeout(()=>say('scroll',{v:scrollY}),80)};say('open',{r:devicePixelRatio});
 </script>"""
 
@@ -349,6 +350,40 @@ class Site(App):
         self.http = ThreadingHTTPServer(("127.0.0.1", 0), Answer)
         self.url = f"http://127.0.0.1:{self.http.server_port}/"
         threading.Thread(target=self.http.serve_forever, daemon=True).start()
+
+
+class Arrivals(threading.Thread):
+    """Every window that comes in front or appears meanwhile, even for a moment."""
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.going, self.seen, self.began = True, [], time.monotonic()
+        self.start()
+
+    def run(self):
+        front, known = w.foreground(), {x["hwnd"] for x in w.windows()}
+        while self.going:
+            for x in w.windows():
+                if x["hwnd"] not in known:
+                    known.add(x["hwnd"])
+                    self.say("appears", x["hwnd"])
+            if w.foreground() != front:
+                front = w.foreground()
+                self.say("in front", front)
+            time.sleep(0.02)
+
+    def say(self, what, hwnd):
+        try:
+            x = w.window(hwnd) or {"title": "?"}
+            self.seen.append(f"{time.monotonic() - self.began:.2f} s {what}: {hwnd} {w.class_of(hwnd)} {x['title']!r} {w.frame(hwnd)} style {w.user32.GetWindowLongPtrW(hwnd, -16) & 0xFFFFFFFF:08X}"
+                             + " (picture)" * w.is_splash(hwnd))
+        except OSError as e:
+            self.seen.append(f"{what}: {hwnd} {e}")
+
+    def stop(self):
+        self.going = False
+        self.join(1)
+        return self.seen
 
 
 # --------------------------------------------------------------- checks ----
@@ -682,7 +717,11 @@ def group_office(b):
     check("text typed exactly in Writer, and kept when it is selected", got == text, f"{got!r}")
     close_unsaved(b, title)
     title, text = "LibreOffice Calc", "Jour\tMatin\nLundi\tVeille"
-    b("open_application", name=title, wait=30, agent="Awa")
+    seen = Arrivals()
+    said = b("open_application", name=title, wait=30, agent="Awa")
+    time.sleep(1.5)
+    info("; ".join(seen.stop()))
+    check("Calc is in front once it is open", "Calc" in said.split("\n")[0] and "Calc" in b("frontmost_app"), said[:200])
     b("clipboard_write", text="")
     follow = Follow()
     b("type_text", text=text + "\n", agent="Awa")
@@ -754,6 +793,13 @@ def one_browser(b, name, command):
         path, _ = typed_right(b, site, kind, f"the field {field}", LINES[:1] if kind == "name" else LINES)
         if kind == "notes":
             follows(path)
+    b("key", keys="tab", agent="Awa")
+    typed_right(b, site, "free", "a place to write that has no name", LINES[:2])
+    b("key", keys="tab", agent="Awa")
+    try:
+        check("nothing is typed on a part of the page that is not a field", False, b("type_text", text="perdu", agent="Awa"))
+    except Refused as e:
+        check("nothing is typed on a part of the page that is not a field", "nothing was typed" in str(e) and "Carte" in str(e), e)
     b("screenshot")
     picture(f"{name}-text")
     b("key", keys="ctrl+home", agent="Awa")

@@ -158,6 +158,13 @@ def screen_size():
     return user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
 
 
+def animated():
+    """False if the user turned the animation effects off."""
+    on = W.BOOL(1)
+    user32.SystemParametersInfoW(0x1042, 0, byref(on), 0)
+    return bool(on.value)
+
+
 def display_scale():
     """How much larger the main screen shows things: 1.5 for 150 %."""
     dpi = c_uint(96)
@@ -340,6 +347,12 @@ def _key_of(c):
                 vk = None
         _keys[board, c] = (vk, level) if vk is not None and level in (0, 1) else None
     return _keys[board, c]
+
+
+def same_key(a, b):
+    """The same letter, or one that a late application could take for it: the other one of its key, or, without a key, any other."""
+    one, two = _key_of(a), _key_of(b)
+    return a == b or (one[0] == two[0] if one and two else not one and not two)
 
 
 def character(c):
@@ -535,9 +548,10 @@ def put_start_away():
     """Close the Start menu, the search or a panel of the taskbar: while one is open, Windows lets no window come in front."""
     front = foreground()
     if not front or class_of(front) != "Windows.UI.Core.CoreWindow" or os.path.basename(_path(_pid(front))).lower() not in START:
-        return
+        return False
     _send(_key(0x1B, 1, 0), _key(0x1B, 1, 2))
-    _until(lambda: foreground() != front, 0.8)
+    _until(lambda: foreground() not in (None, 0, front) and not is_shell(foreground()), 0.8)  # Windows gives the keyboard back to the window that had it
+    return True
 
 
 def _pump(seconds):
@@ -580,7 +594,7 @@ def bring_forward(hwnd):
     there = lambda: foreground() == hwnd or root_owner(foreground()) == hwnd  # one of its own dialogs is fine
     if there():
         return True
-    put_start_away()
+    late = put_start_away()
     for way in range(5):
         _send(_mouse(0))  # Windows lets a program change the window in front if it made the last input
         user32.AllowSetForegroundWindow(0xFFFFFFFF)
@@ -602,8 +616,17 @@ def bring_forward(hwnd):
         else:
             user32.SetForegroundWindow(hwnd)
         if _until(there, 0.4 if way else 0.25):
-            return True
+            if late:
+                time.sleep(0.15)
+            if there():
+                return True
     return False
+
+
+def is_splash(hwnd):
+    """The picture that an application shows while it starts: a small window without a title bar, that nobody can size, close or put away."""
+    style, (_x, _y, width, height), (sw, sh) = user32.GetWindowLongPtrW(hwnd, -16), frame(hwnd), screen_size()
+    return style & 0x00C00000 != 0x00C00000 and not style & (0x00080000 | 0x00040000 | 0x00020000) and (width < 0.9 * sw or height < 0.9 * sh)
 
 
 def _until(test, seconds):
@@ -1147,24 +1170,35 @@ class Automation:
             return node, None
         return node, node.get(14, (c_int, P), 10014, byref(GUID("32EBA289-3583-42C9-9C59-3B6D9A1E9B6A")))
 
-    def pressed_by_keys(self):
-        """The button, link... that has the keyboard, described, or None: letters are lost there, a space or Enter presses it."""
-        node = self.start().get(8)
+    def not_a_field(self):
+        """What has the keyboard, described, if letters are lost there, or if a space or Enter would press it. None if they may be welcome."""
+        node, text = self._writing()
         kind = node.number(21) if node else 0
-        return f'{ROLES[kind]} "{self.value(node, NAME) or ""}"' if kind in (50000, 50002, 50005, 50011, 50013, 50019, 50031) else None
+        if kind in (50000, 50002, 50005, 50011, 50013, 50019, 50031):  # button, box, link, menu item, choice, tab
+            return f'{ROLES[kind]} "{self.value(node, NAME) or ""}"'
+        if kind in (50006, 50020, 50026, 50032, 50033) and not text and self.value(node, 30024) in ("Chrome", "Gecko"):  # a page tells all its fields; a list may look for what is typed
+            return f'{ROLES.get(kind, "part")} "{self.value(node, NAME) or ""}" of the page'
+        return None
+
+    def before_caret(self, most=400):
+        """What is before the insertion point of the field in use, or before what is selected; None if it does not tell."""
+        _node, text = self._writing()
+        chosen = text.get(5) if text else None
+        if not chosen or chosen.number(3) < 1:
+            return None
+        start = chosen.get(4, (c_int,), 0).get(3)
+        start.do(15, (c_int, P, c_int), 1, start.at, 0)  # what is selected goes away with the next letter, or completes the last one
+        start.do(14, (c_int, c_int, c_int, P), 0, 0, -most, byref(c_int()))
+        out = P()
+        start.do(12, (c_int, P), most + 10, byref(out))
+        return _bstr(out).replace("\r\n", "\n").replace("\r", "\n")
 
     def field_text(self, most=400):
-        """What is before the insertion point of the field in use, or all it holds; None if it does not tell."""
-        node, text = self._writing()
-        if text:
-            chosen = text.get(5)
-            if chosen and chosen.number(3) > 0:
-                start = chosen.get(4, (c_int,), 0).get(3)
-                start.do(15, (c_int, P, c_int), 0, start.at, 1)  # only its end
-                start.do(14, (c_int, c_int, c_int, P), 0, 0, -most, byref(c_int()))
-                out = P()
-                start.do(12, (c_int, P), most + 10, byref(out))
-                return _bstr(out).replace("\r\n", "\n").replace("\r", "\n")
+        """The same, or else all that the field holds."""
+        text = self.before_caret(most)
+        if text is not None:
+            return text
+        node = self.root.get(8)
         if not node or node.number(35):
             return None
         return self.value(node, VALUE) if node.number(21) in (50004, 50003, 50030) else None

@@ -13,6 +13,7 @@ import ctypes
 import json
 import math
 import os
+import re
 import sys
 import time
 
@@ -324,6 +325,9 @@ def arrive(settled=False):
         COORD.glide(*at)
 
 
+STEP = 20  # letters typed before looking whether the application got them
+
+
 def t_type(args):
     guard_self()
     same_window()
@@ -332,34 +336,58 @@ def t_type(args):
     front, drawn = w.foreground(), COORD.drawing()
     seen = field_text()
     if text.strip():
-        on_a_button()
+        in_a_field()
     arrive()
-    look = time.monotonic() + 0.12
-    for n, c in enumerate(text):
-        if c == "\n" and n and n == len(text) - 1:  # the last Enter often sends: not if the text went elsewhere
-            lost = check(text[:-1], seen)
-            if lost:
-                raise RuntimeError(f"Enter was not pressed after the text.{lost} Look at the screen: something else may have the keyboard")
-        if w.foreground() != front:
-            now = w.foreground()
-            if front and now and w.root_owner(now) != w.root_owner(front):  # a list of proposals under a field is fine
-                raise RuntimeError(f"{line(w.window(now))} came in front while writing: stopped after {n} of {len(text)} characters. "
-                                   "Look at the screen before going on")
-        if c == "\n":
-            press((), 0x0D)
-        elif c == "\t":
-            press((), 0x09)
+    done, look = 0, time.monotonic() + 0.12
+
+    def follow():
+        nonlocal look
+        began = time.monotonic()
+        at = w.caret()
+        if at:
+            COORD.publish(*at)
+        look = time.monotonic() + max(0.12, 4 * (time.monotonic() - began))  # a fifth of the time at most
+
+    def send(c):
+        now = w.foreground()
+        if now != front and front and now and w.root_owner(now) != w.root_owner(front):  # a list of proposals under a field is fine
+            raise RuntimeError(f"{line(w.window(now))} came in front while writing: stopped after {done} of {len(text)} characters. "
+                               "Look at the screen before going on")
+        if c in STROKES:
+            press((), STROKES[c])
         else:
             w.character(c)
         if not w.digested():
-            raise RuntimeError(f"{line(w.window(front))} does not answer any more: stopped after {n + 1} of {len(text)} characters. Look at the screen before going on")
+            raise RuntimeError(f"{line(w.window(front))} does not answer any more: stopped after about {done} of {len(text)} characters. Look at the screen before going on")
         nap(pause)
-        if drawn and time.monotonic() >= look:  # a fifth of the time at most
-            began = time.monotonic()
-            at = w.caret()
-            if at:
-                COORD.publish(*at)
-            look = time.monotonic() + max(0.12, 4 * (time.monotonic() - began))
+        if drawn and time.monotonic() >= look:
+            follow()
+
+    def slower():
+        nonlocal pause
+        pause = max(0.02, 2 * pause)
+
+    watching = w.class_of(front) not in CONSOLES
+    while done < len(text):
+        if text[done] in "\n\t":
+            if text[done] == "\n" and done and done == len(text) - 1:  # the last Enter often sends: not if the text went elsewhere
+                trouble = check(text[:-1], seen)
+                if trouble:
+                    raise RuntimeError(f"Enter was not pressed after the text.{trouble} Look at the screen: something else may have the keyboard")
+            send(text[done])
+            done += 1
+            continue
+        some, first = re.match("[^\n\t]+", text[done:done + STEP])[0], not done or text[done - 1] == "\n"
+        began, usual = time.monotonic(), pause
+        was = before() if watching else None
+        watching = watching and time.monotonic() - began < 0.25  # too slow to be asked all the time
+        for c in some:
+            send(c)
+            done += 1
+        if watching and was is not None and not mend(some, was, send, slower, first):
+            watching, pause = False, usual
+        if drawn:
+            follow()
     nap(0.06)
     w.digested()  # it may have stopped for a moment, for instance to load the letters of another script
     said = "" if text.endswith("\n") else check(text, seen)
@@ -367,14 +395,93 @@ def t_type(args):
     return f"Typed {len(text)} characters." + said + note()
 
 
-def on_a_button():
+STROKES = {"\n": 0x0D, "\t": 0x09, "\b": 0x08}
+CONSOLES = {"ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS", "PuTTY", "mintty"}  # what they show is not a field, and a password shows nothing
+MARKS = re.compile(r"\s*([-*+>#]+|\d+[.)]|\[[ xX]?\])\s+")  # what some editors turn into a list or a title at the beginning of a line
+
+
+def flat(s):
+    return s.replace("\u00a0", " ").replace("\u202f", " ").replace("\u2019", "'").replace("\u2018", "'")
+
+
+def before():
+    """What is before the insertion point, or None if the field does not tell."""
+    try:
+        return w.UI.before_caret(120)
+    except OSError:
+        return None
+
+
+def alike(got, want):
+    return len(got) == len(want) and all(a in (b, b.upper()) for a, b in zip(flat(got), flat(want)))  # a capital at the beginning of a sentence is fine
+
+
+def shown(said, was):
+    """What the field shows of what was just typed, if it differs. None if it is right, or if the field does not tell."""
+    anchor, last, calm, limit = was[-30:], None, 0.0, time.monotonic() + 2.5
+    while True:
+        now = before()
+        if now is None or alike(now[-90:], (was + said)[-90:]):
+            return None
+        at = now.find(anchor, max(0, len(now) - len(said) - len(anchor)))
+        at = now.rfind(anchor) if at < 0 else at
+        if at < 0:  # what was there before has changed too
+            return None
+        got = now[at + len(anchor):]
+        if alike(got[:len(said)], said):  # the field completes what is typed
+            return None
+        if got != last:  # letters that miss at the end may only be late
+            last, calm = got, time.monotonic() + (1.2 if alike(got, said[:len(got)]) else 0.15)
+        if time.monotonic() > min(calm, limit):
+            return got
+        nap(0.012)
+
+
+def lost(shows, said, first):
+    """Is it what was typed, less some letters or with the wrong Shift? Otherwise the application writes in its own way. first: at the beginning of a line."""
+    rest, missing = iter(said), []
+
+    def comes(a):
+        for b in rest:
+            if flat(a) == flat(b) or w.same_key(a, b):
+                return True
+            missing.append(b)
+        return False
+    if not all(comes(a) for a in shows):
+        return False
+    missing = "".join([*missing, *rest])
+    left = missing.rstrip("*_`~")  # bold letters, code
+    return not missing or bool(left) and not (first and MARKS.fullmatch(left))
+
+
+def mend(said, was, send, slower, first):
+    """Type again the letters that the application lost. False if it has its own way of writing: better not to insist."""
+    last = None
+    for turn in range(6):
+        shows = shown(said, was)
+        if shows is None:
+            return True
+        if shows == last or not shows and not turn:  # a field may show nothing on purpose
+            return False
+        if not turn and not lost(shows, said, first):
+            return True
+        last, same = shows, len(os.path.commonprefix((flat(shows), flat(said))))
+        print(f"[bolokoni] {len(said) - same} letters typed again: the application had lost some", file=sys.stderr, flush=True)
+        slower()
+        for c in "\b" * (len(shows) - same) + said[same:]:
+            send(c)
+    return False
+
+
+def in_a_field():
     """Refuse to type where letters are lost, and where a space or Enter would press something."""
     try:
-        there = w.UI.pressed_by_keys()
+        there = w.UI.not_a_field()
     except OSError:
         return
     if there:
-        raise RuntimeError(f"nothing was typed: the keyboard is on {there}, not in a text field. Click the field first; if it is hidden, close what covers it")
+        raise RuntimeError(f"nothing was typed: the keyboard is on {there}, not in a text field. Click the field first; if it is hidden, close what covers it. "
+                           "To press keys there on purpose, use key")
 
 
 def field_text():
@@ -390,10 +497,10 @@ def check(text, before):
     last = text.rsplit("\n", 1)[-1].rsplit("\t", 1)[-1][-60:]  # a tab may lead to another field, or cell
     if before is None or not last:
         return ""
-    flat = lambda v: " ".join((v or "").replace("\u00a0", " ").split())
+    line_of = lambda v: " ".join(flat(v or "").split())
     for _ in range(8):  # the application may be a little late
         now = field_text()
-        if now is None or flat(last) in flat(now):
+        if now is None or line_of(last) in line_of(now):
             return ""
         nap(0.06)
     return f" Check it: the field does not show {last!r}."
@@ -528,18 +635,23 @@ def t_open_application(args):
         open_now = find_windows(name)
         if open_now and w.bring_forward(open_now[0]["hwnd"]):
             return f"{line(open_now[0])} was open: it is in front now." + note() + names_hint()
+    w.put_start_away()
     if not w.launch(target):
         raise ValueError(f"no application matches {name!r}")
     end, came = time.monotonic() + max(1.0, min(float(args.get("wait") or 15), 60.0)), None
     while time.monotonic() < end:
         nap(0.15)
         fresh = [r for r in w.windows() if r["hwnd"] not in before and not is_self(r)]
-        if fresh:
+        solid = [r for r in fresh if time.monotonic() > end - 7 or not w.is_splash(r["hwnd"])]
+        if solid:
             came = came or time.monotonic()
-            if w.foreground() in [r["hwnd"] for r in fresh] or time.monotonic() - came > 0.8 and w.bring_forward(fresh[0]["hwnd"]):
+            if w.foreground() in [r["hwnd"] for r in solid] or time.monotonic() - came > 0.8 and w.bring_forward(solid[0]["hwnd"]):
                 nap(0.3)
+                if w.root_owner(w.foreground()) in before:  # the window that was in front came back
+                    w.bring_forward(solid[0]["hwnd"])
+                    nap(0.2)
                 return f"Launched {title}." + note() + names_hint()
-        elif time.monotonic() > end - 9:  # an application with a single window shows it again
+        elif not fresh and time.monotonic() > end - 9:  # an application with a single window shows it again
             mine = [r for r in find_windows(title) or find_windows(name) if not is_self(r)]
             if mine and w.bring_forward(mine[0]["hwnd"]):
                 return f"{line(mine[0])} was open: it is in front now." + note() + names_hint()

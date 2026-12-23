@@ -338,7 +338,7 @@ def run(folder, at_least):
             title.say((say(lang, "stopped") if stopping else using) if level else "", level)
             if now >= seen["breath"]:
                 seen["breath"] = now + 0.05
-                breath = 0.65 + 0.35 * math.cos(math.pi * now / BREATH)
+                breath = 0.65 + 0.35 * math.cos(math.pi * now / BREATH) if w.animated() else 1.0
                 for side in border:
                     side.fade(round(level * breath, 2))
         if now >= seen["top"]:

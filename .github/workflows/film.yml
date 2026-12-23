@@ -4,30 +4,12 @@ name: Film
 on:
   push:
     branches: [test-windows]
-    paths: [tests/film_windows.py, tests/probe.py, .github/workflows/film.yml]
+    paths: [tests/film_windows.py, .github/workflows/film.yml]
 
 permissions:
   contents: read
 
 jobs:
-  probe:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {os: windows-11-arm, what: 0}
-          - {os: windows-11-arm, what: 1}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-      - run: |
-          Get-Process WWAHost, wsl -ErrorAction SilentlyContinue | Stop-Process -Force
-          python tests/probe.py ${{ matrix.what }} --images
-
   film:
     strategy:
       fail-fast: false
