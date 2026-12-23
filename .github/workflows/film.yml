@@ -11,6 +11,7 @@ permissions:
 
 jobs:
   probe:
+    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -31,7 +32,6 @@ jobs:
           python tests/probe.py ${{ matrix.what }} --images
 
   film:
-    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -50,20 +50,26 @@ jobs:
           "installed in $([int]((Get-Date) - $t).TotalSeconds) s"
           $k = 'HKLM:\SOFTWARE\Policies\BraveSoftware\Brave'
           New-Item -Force -Path $k | Out-Null
-          foreach ($n in 'PromotionalTabsEnabled', 'DefaultBrowserSettingEnabled', 'MetricsReportingEnabled', 'BraveAIChatEnabled', 'BraveP3AEnabled', 'BraveStatsPingEnabled') { Set-ItemProperty $k $n 0 -Type DWord }
+          foreach ($n in 'PromotionalTabsEnabled', 'DefaultBrowserSettingEnabled', 'MetricsReportingEnabled', 'BraveAIChatEnabled', 'BraveP3AEnabled', 'BraveStatsPingEnabled', 'TranslateEnabled') { Set-ItemProperty $k $n 0 -Type DWord }
           foreach ($n in 'BraveRewardsDisabled', 'BraveWalletDisabled', 'BraveVPNDisabled', 'BraveNewsDisabled', 'BraveTalkDisabled') { Set-ItemProperty $k $n 1 -Type DWord }
+          Set-ItemProperty $k RestoreOnStartup 4 -Type DWord
+          New-Item -Force -Path "$k\RestoreOnStartupURLs" | Out-Null
+          Set-ItemProperty "$k\RestoreOnStartupURLs" 1 'https://www.google.com/?hl=fr'
           $u = "$env:APPDATA\LibreOffice\4\user"
           New-Item -Force -ItemType Directory -Path $u | Out-Null
           $items = @(
             @('/org.openoffice.Office.Common/Misc', 'FirstRun', 'false'), @('/org.openoffice.Office.Common/Misc', 'ShowTipOfTheDay', 'false'),
             @('/org.openoffice.Setup/Product', 'ooSetupLastVersion', '99.9'), @('/org.openoffice.Setup/Product', 'WhatsNew', 'false'), @('/org.openoffice.Setup/Product', 'WhatsNewDialog', 'false'),
             @('/org.openoffice.Office.Linguistic/SpellChecking', 'IsSpellAuto', 'false'), @('/org.openoffice.Office.Linguistic/General', 'DefaultLocale', 'fr-FR'),
-            @('/org.openoffice.Office.Writer/AutoFunction/Completion', 'Enable', 'false'))
+            @('/org.openoffice.Office.Writer/AutoFunction/Completion', 'Enable', 'false'),
+            @('/org.openoffice.Office.Common/Save/Document', 'WarnAlienFormat', 'false'),
+            @('/org.openoffice.Setup/Office/Factories/org.openoffice.Setup:Factory[''com.sun.star.text.TextDocument'']', 'ooSetupFactoryDefaultFilter', 'MS Word 2007 XML'),
+            @('/org.openoffice.Setup/Office/Factories/org.openoffice.Setup:Factory[''com.sun.star.sheet.SpreadsheetDocument'']', 'ooSetupFactoryDefaultFilter', 'Calc MS Excel 2007 XML'))
           $x = '<?xml version="1.0" encoding="UTF-8"?><oor:items xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
           foreach ($i in $items) { $x += "<item oor:path=""$($i[0])""><prop oor:name=""$($i[1])"" oor:op=""fuse""><value>$($i[2])</value></prop></item>" }
           [IO.File]::WriteAllText("$u\registrymodifications.xcu", $x + '</oor:items>')
-          Get-Process WWAHost -ErrorAction SilentlyContinue | Stop-Process -Force
-      - run: python tests/film_windows.py film.mp4 --rehearse --images
+          Get-Process WWAHost, wsl -ErrorAction SilentlyContinue | Stop-Process -Force
+      - run: python tests/film_windows.py film.mp4 --images
       - uses: actions/upload-artifact@v4
         if: always()
         with:
