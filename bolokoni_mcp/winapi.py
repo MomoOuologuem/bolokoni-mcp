@@ -106,7 +106,7 @@ _declare(user32, {
     "GetWindowThreadProcessId": (c_ulong, W.HWND, P), "GetAncestor": (W.HWND, W.HWND, c_uint), "GetLastActivePopup": (W.HWND, W.HWND),
     "GetWindow": (W.HWND, W.HWND, c_uint), "WindowFromPoint": (W.HWND, POINT), "EnumWindows": (W.BOOL, ENUM, W.LPARAM),
     "EnumChildWindows": (W.BOOL, W.HWND, ENUM, W.LPARAM), "FindWindowW": (W.HWND, c_wchar_p, c_wchar_p),
-    "FindWindowExW": (W.HWND, W.HWND, W.HWND, c_wchar_p, c_wchar_p), "GetShellWindow": (W.HWND,),
+    "FindWindowExW": (W.HWND, W.HWND, W.HWND, c_wchar_p, c_wchar_p), "GetShellWindow": (W.HWND,), "GetDesktopWindow": (W.HWND,),
     "SwitchToThisWindow": (None, W.HWND, W.BOOL), "IsWindow": (W.BOOL, W.HWND), "IsWindowVisible": (W.BOOL, W.HWND), "IsWindowEnabled": (W.BOOL, W.HWND), "IsIconic": (W.BOOL, W.HWND),
     "IsZoomed": (W.BOOL, W.HWND), "IsHungAppWindow": (W.BOOL, W.HWND), "GetWindowTextW": (c_int, W.HWND, P, c_int),
     "InternalGetWindowText": (c_int, W.HWND, P, c_int), "GetClassNameW": (c_int, W.HWND, P, c_int),
@@ -116,6 +116,7 @@ _declare(user32, {
     "ClientToScreen": (W.BOOL, W.HWND, P), "OpenClipboard": (W.BOOL, W.HWND), "CloseClipboard": (W.BOOL,), "EmptyClipboard": (W.BOOL,),
     "GetClipboardData": (P, c_uint), "SetClipboardData": (P, c_uint, P), "IsClipboardFormatAvailable": (W.BOOL, c_uint),
     "CreateWindowExW": (W.HWND, c_ulong, c_wchar_p, c_wchar_p, c_ulong, c_int, c_int, c_int, c_int, W.HWND, P, P, P), "DestroyWindow": (W.BOOL, W.HWND),
+    "PeekMessageW": (W.BOOL, P, W.HWND, c_uint, c_uint, c_uint), "DispatchMessageW": (c_size_t, P),
     "OpenInputDesktop": (P, c_ulong, W.BOOL, c_ulong), "CloseDesktop": (W.BOOL, P), "GetUserObjectInformationW": (W.BOOL, P, c_int, P, c_ulong, P)})
 _declare(gdi32, {
     "CreateCompatibleDC": (P, P), "CreateCompatibleBitmap": (P, P, c_int, c_int), "SelectObject": (P, P, P), "DeleteObject": (W.BOOL, P),
@@ -477,6 +478,49 @@ def in_use(hwnd):
     return top if top and exists(top) and user32.IsWindowEnabled(top) else hwnd
 
 
+START = {"searchhost.exe", "searchapp.exe", "searchui.exe", "startmenuexperiencehost.exe", "shellexperiencehost.exe"}
+
+
+def put_start_away():
+    """Close the Start menu, the search or a panel of the taskbar: while one is open, Windows lets no window come in front."""
+    front = foreground()
+    if not front or class_of(front) != "Windows.UI.Core.CoreWindow" or os.path.basename(_path(_pid(front))).lower() not in START:
+        return
+    _send(_key(0x1B, 1, 0), _key(0x1B, 1, 2))
+    _until(lambda: foreground() != front, 0.8)
+
+
+def _pump(seconds):
+    """Let the windows of this thread live for a moment."""
+    message, end = (c_ubyte * 64)(), time.monotonic() + seconds
+    while time.monotonic() < end:
+        while user32.PeekMessageW(message, None, 0, 0, 1):
+            user32.DispatchMessageW(message)
+        time.sleep(0.005)
+
+
+def _by_a_click(hwnd):
+    """The last way, which Windows always accepts: a click on a tiny window of ours makes it the one in front, and it gives its place."""
+    at, (sw, sh) = cursor(), screen_size()
+    for x, y in ((at[0] - 3, at[1] - 3), (sw - 8, sh // 3), (0, sh // 3), (sw // 2, 0)):
+        x, y = max(0, min(sw - 7, x)), max(0, min(sh - 7, y))
+        mine = user32.CreateWindowExW(0x8 | 0x80, "STATIC", None, 0x80000000 | 0x10000000 | 0x100, x, y, 7, 7, None, None, None, None)
+        try:
+            _pump(0.03)
+            if user32.WindowFromPoint(POINT(x + 3, y + 3)) != mine:  # something of Windows is over it
+                continue
+            move(x + 3, y + 3)
+            button("left", True)
+            button("left", False)
+            _pump(0.08)
+            user32.SetForegroundWindow(hwnd)
+            _pump(0.05)
+            return
+        finally:
+            user32.DestroyWindow(mine)
+            move(*at)
+
+
 def bring_forward(hwnd):
     """Put a window in front, with the keyboard. False if Windows does not let it."""
     if user32.IsIconic(hwnd):
@@ -486,7 +530,8 @@ def bring_forward(hwnd):
     there = lambda: foreground() == hwnd or root_owner(foreground()) == hwnd  # one of its own dialogs is fine
     if there():
         return True
-    for way in range(4):
+    put_start_away()
+    for way in range(5):
         _send(_mouse(0))  # Windows lets a program change the window in front if it made the last input
         user32.AllowSetForegroundWindow(0xFFFFFFFF)
         if way == 1:  # the taskbar and the Start menu forbid it, until Alt is pressed; with another key, no menu opens
@@ -502,9 +547,11 @@ def bring_forward(hwnd):
                 user32.AttachThreadInput(mine, theirs, False)
         elif way == 3:
             user32.SwitchToThisWindow(hwnd, True)
+        elif way == 4:
+            _by_a_click(hwnd)
         else:
             user32.SetForegroundWindow(hwnd)
-        if _until(there, 0.4):
+        if _until(there, 0.4 if way else 0.25):
             return True
     return False
 
@@ -587,6 +634,8 @@ def popups(hwnd):
         if rect.right - rect.left < 8 or rect.bottom - rect.top < 8:
             continue
         owner = root_owner(h)
+        if owner == user32.GetDesktopWindow():  # the list of a combo box
+            owner = h
         if owner not in (mine, h) and _visible(owner):  # of another window. The menus of .NET have an owner that is never shown
             continue
         if owner == h and cls not in ("#32768", "ComboLBox") and not user32.GetWindowLongPtrW(h, -20) & 0x88:  # neither a tool window nor on top

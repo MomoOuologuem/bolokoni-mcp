@@ -686,9 +686,11 @@ def choose(path, win, where):
         end = time.monotonic() + 2.5
         while True:
             handles = places(win["hwnd"]) if win else w.shell_windows()
-            items = elements(handles if not n else handles[:-1] or handles)
-            found = [(r, e) for r, e in match_elements(items, name.rstrip(". \u2026")) if r < 2 and not e.away]
-            found = [(r, e) for r, e in found if "menu item" in e.role] or found
+            for some in ([handles[:-1], handles] if n and len(handles) > 1 else [handles]):  # .NET describes what a menu holds with the window
+                found = [(r, e) for r, e in match_elements(elements(some), name.rstrip(". \u2026")) if r < 2 and not e.away]
+                found = [(r, e) for r, e in found if "menu item" in e.role] or found
+                if found:
+                    break
             if found:
                 break
             if time.monotonic() > end:

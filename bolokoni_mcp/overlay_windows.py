@@ -51,8 +51,8 @@ class PointF(Structure):
 
 _declare(user32, {
     "UpdateLayeredWindow": (W.BOOL, W.HWND, P, P, P, P, P, c_ulong, P, c_ulong), "SetWindowDisplayAffinity": (W.BOOL, W.HWND, c_ulong),
-    "SetWindowLongPtrW": (c_size_t, W.HWND, c_int, c_size_t), "ShowWindow": (W.BOOL, W.HWND, c_int), "PeekMessageW": (W.BOOL, P, W.HWND, c_uint, c_uint, c_uint), "GetMessageW": (c_int, P, W.HWND, c_uint, c_uint),
-    "DispatchMessageW": (c_size_t, P), "SetWindowsHookExW": (P, c_int, HOOK, P, c_ulong), "CallNextHookEx": (c_size_t, P, c_int, W.WPARAM, W.LPARAM)})
+    "SetWindowLongPtrW": (c_size_t, W.HWND, c_int, c_size_t), "ShowWindow": (W.BOOL, W.HWND, c_int), "GetMessageW": (c_int, P, W.HWND, c_uint, c_uint),
+    "SetWindowsHookExW": (P, c_int, HOOK, P, c_ulong), "CallNextHookEx": (c_size_t, P, c_int, W.WPARAM, W.LPARAM)})
 _declare(gdi32, {"CreateDIBSection": (P, P, P, c_uint, P, P, c_ulong)})
 _declare(kernel32, {"GetModuleHandleW": (P, c_wchar_p)})
 _declare(gdiplus, {

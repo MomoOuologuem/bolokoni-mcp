@@ -1,0 +1,53 @@
+# Films Bolokoni at work on a Windows desktop.
+name: Film
+
+on:
+  push:
+    branches: [test-windows]
+    paths: [tests/film_windows.py, .github/workflows/film.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  film:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Programs of the scene, on this machine that is thrown away afterwards
+        run: |
+          $t = Get-Date
+          choco install brave ffmpeg libreoffice-fresh -y --no-progress --limit-output | Select-Object -Last 25
+          "installed in $([int]((Get-Date) - $t).TotalSeconds) s"
+          $k = 'HKLM:\SOFTWARE\Policies\BraveSoftware\Brave'
+          New-Item -Force -Path $k | Out-Null
+          foreach ($n in 'PromotionalTabsEnabled', 'DefaultBrowserSettingEnabled', 'MetricsReportingEnabled', 'BraveAIChatEnabled', 'BraveP3AEnabled', 'BraveStatsPingEnabled') { Set-ItemProperty $k $n 0 -Type DWord }
+          foreach ($n in 'BraveRewardsDisabled', 'BraveWalletDisabled', 'BraveVPNDisabled', 'BraveNewsDisabled', 'BraveTalkDisabled') { Set-ItemProperty $k $n 1 -Type DWord }
+          $u = "$env:APPDATA\LibreOffice\4\user"
+          New-Item -Force -ItemType Directory -Path $u | Out-Null
+          $items = @(
+            @('/org.openoffice.Office.Common/Misc', 'FirstRun', 'false'), @('/org.openoffice.Office.Common/Misc', 'ShowTipOfTheDay', 'false'),
+            @('/org.openoffice.Setup/Product', 'ooSetupLastVersion', '99.9'), @('/org.openoffice.Setup/Product', 'WhatsNew', 'false'), @('/org.openoffice.Setup/Product', 'WhatsNewDialog', 'false'),
+            @('/org.openoffice.Office.Linguistic/SpellChecking', 'IsSpellAuto', 'false'), @('/org.openoffice.Office.Linguistic/General', 'DefaultLocale', 'fr-FR'),
+            @('/org.openoffice.Office.Writer/AutoFunction/Completion', 'Enable', 'false'))
+          $x = '<?xml version="1.0" encoding="UTF-8"?><oor:items xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
+          foreach ($i in $items) { $x += "<item oor:path=""$($i[0])""><prop oor:name=""$($i[1])"" oor:op=""fuse""><value>$($i[2])</value></prop></item>" }
+          [IO.File]::WriteAllText("$u\registrymodifications.xcu", $x + '</oor:items>')
+          Get-Process WWAHost -ErrorAction SilentlyContinue | Stop-Process -Force
+      - run: python tests/film_windows.py film.mp4 --rehearse --images
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: film-${{ matrix.os }}
+          path: |
+            film.mp4
+            folder/
+          retention-days: 1

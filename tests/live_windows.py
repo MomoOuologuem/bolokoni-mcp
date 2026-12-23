@@ -582,6 +582,16 @@ def group_windows(b):
         b("window", window=title if k % 2 else "Notepad", action="focus", agent="Awa")
         if not check(f"back and forth {k + 1}", (w.foreground() == hwnd) == bool(k % 2), b("frontmost_app")):
             break
+    for key in ("win", "win+s"):  # while the Start menu or the search is open, Windows lets no window come in front
+        b("key", keys=key, agent="Awa")
+        time.sleep(1.5)
+        there = w.class_of(w.foreground())
+        said = b("window", window=title, action="focus", agent="Awa")
+        check(f"in front although {key} was pressed", w.foreground() == hwnd, f"{there}, {b.took:.2f} s: {said[:120]}")
+        b("key", keys=key, agent="Awa")
+        time.sleep(1.5)
+        said = b("open_application", name="Notepad", agent="Awa")
+        check(f"an application opens although {key} was pressed", "otepad" in b("frontmost_app"), f"{b.took:.2f} s: {said[:120]}")
     b("window", window="Notepad", action="focus", agent="Awa")
     b("window", window="Notepad", action="right", agent="Awa")
     path = os.path.join(WORK, "couvert.txt")
