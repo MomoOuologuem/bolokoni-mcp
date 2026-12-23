@@ -187,6 +187,23 @@ def real(x, y, scale):
     return int((x + 0.5) * scale), int((y + 0.5) * scale)
 
 
+class Hand(threading.Thread):
+    """Somebody has a hand on the mouse: it pushes the pointer to the right and down all the time."""
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.over = threading.Event()
+        self.start()
+
+    def run(self):
+        while not self.over.wait(0.008):
+            w._send(w._mouse(0x0001, 2, 1))
+
+    def stop(self):
+        self.over.set()
+        self.join()
+
+
 class Follow(threading.Thread):
     """Notes every place of the agent's cursor."""
 
@@ -422,6 +439,14 @@ def group_basics(b):
         want = real(px, py, scale)
         off.append((e["x"] - want[0], e["y"] - want[1]))
     check("click exactly at a pixel", not any(a or c for a, c in off), off)
+    off, hand = [], Hand()
+    for px, py in spots:
+        app.mark()
+        b("click", x=px, y=py, agent="Awa")
+        e, want = app.heard("press") or {"x": -999, "y": -999}, real(px, py, scale)
+        off.append((e["x"] - want[0], e["y"] - want[1]))
+    hand.stop()
+    check("click exactly at a pixel although someone touches the mouse", not any(a or c for a, c in off), off)
     app.mark()
     b("click", x=spots[1][0], y=spots[1][1], button="right", modifiers=["ctrl"], agent="Awa")
     e = app.heard("press") or {}

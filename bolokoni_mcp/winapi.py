@@ -291,16 +291,20 @@ def cursor():
     return p.x, p.y
 
 
+def _to(x, y):
+    vx, vy, vw, vh = (user32.GetSystemMetrics(n) for n in (76, 77, 78, 79))  # all the screens
+    return _mouse(0x0001 | 0x8000 | 0x4000, ((x - vx) * 65536 + 32768) // vw, ((y - vy) * 65536 + 32768) // vh)  # the middle of the pixel
+
+
 def move(x, y):
     """Move the pointer to a real pixel, exactly."""
-    vx, vy, vw, vh = (user32.GetSystemMetrics(n) for n in (76, 77, 78, 79))  # all the screens
-    nx, ny = ((x - vx) * 65536 + 32768) // vw, ((y - vy) * 65536 + 32768) // vh  # the middle of the pixel
-    _send(_mouse(0x0001 | 0x8000 | 0x4000, nx, ny))
+    _send(_to(x, y))
     if cursor() != (x, y):
         user32.SetCursorPos(x, y)
 
 
-def button(name, down):
+def button(name, down, at=None):
+    """at: the real pixel where the pointer was put. If the user has touched the mouse since, it goes back there as it presses."""
     if user32.GetSystemMetrics(23):  # the user has exchanged the buttons
         name = {"left": "right", "right": "left"}.get(name, name)
     press, release = BUTTONS[name]
@@ -308,7 +312,7 @@ def button(name, down):
         _down["button " + name] = _mouse(release)
     else:
         _down.pop("button " + name, None)
-    _send(_mouse(press if down else release))
+    _send(*([_to(*at)] if at and cursor() != tuple(at) else []), _mouse(press if down else release))
 
 
 def wheel(amount, sideways=False):
@@ -353,6 +357,12 @@ def same_key(a, b):
     """The same letter, or one that a late application could take for it: the other one of its key, or, without a key, any other."""
     one, two = _key_of(a), _key_of(b)
     return a == b or (one[0] == two[0] if one and two else not one and not two)
+
+
+def many_lines():
+    """Is the field in use known to hold several lines? Only the usual text boxes of Windows can tell."""
+    info = keyboard()
+    return bool(info and info.focus) and "edit" in class_of(info.focus).lower() and bool(user32.GetWindowLongPtrW(info.focus, -16) & 4)
 
 
 def character(c):

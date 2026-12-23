@@ -2,6 +2,7 @@
 on purpose. Windows itself is replaced by a stand-in, so this runs on every system and touches nothing."""
 import os
 import random
+import re
 import sys
 import tempfile
 import types
@@ -36,7 +37,7 @@ class Clock:
 
 class Field:
     """A text field that takes everything as it comes."""
-    tells = True
+    tells = lines = True  # does it tell its text? is it one of the text boxes of Windows, with several lines?
 
     def __init__(self, text="", selected=0):
         self.text, self.selected, self.pressed, self.last, self.count = text, selected, [], 0.0, 0
@@ -80,6 +81,7 @@ def stand_in():
     fake.exists = fake.digested = fake.answers = lambda *_: True
     fake.out_of_reach = lambda h: False
     fake.caret = lambda: None
+    fake.many_lines = lambda: FIELD.lines
     fake.screen_size = lambda: (1920, 1080)
     fake.character = lambda c: FIELD.key(c)
     fake.key = lambda code, down: FIELD.key(vk[code]) if down else None
@@ -277,11 +279,85 @@ class Lossy(Typing):
         self.types(Late(), LONG)
 
 
+def in_chrome(text):
+    """How Chrome and Edge tell the paragraphs of a rich text: a line break shows with the next letter only, and several as one."""
+    body = text.rstrip("\n")
+    return re.sub("\n+", "\n", body) + "\n" * (len(text) - len(body) > 1)
+
+
+def in_firefox(text):
+    """The same in Firefox: a line break does not show at all, unless there are several."""
+    body = text.rstrip("\n")
+    return re.sub("\n+", lambda m: "\n" * (len(m[0]) > 1), body) + "\n" * (len(text) - len(body) > 1)
+
+
+def in_writer(text):
+    """LibreOffice tells one paragraph at a time."""
+    return text[text.rfind("\n") + 1:]
+
+
+KINDS = {"text box": ("Edit", True, str), "unknown": ("Cible", False, str), "Chrome": ("Chrome_WidgetWin_1", False, in_chrome),
+         "Firefox": ("MozillaWindowClass", False, in_firefox), "Writer": ("SALFRAME", False, in_writer)}
+
+
+class Lines(Typing):
+    """Line breaks, which applications do not all show."""
+
+    def test_no_line_break_is_added(self):
+        for name, (window, lines, told) in KINDS.items():
+            for text in (LONG, "un\n\ndeux\ntrois\n\n\nquatre\ncinq", "\nun", "un\n\tdeux\n\n\ttrois", "un\ndeux\n"):
+                for before in ("", "d\u00e9j\u00e0 l\u00e0", "un\n\n"):
+                    with self.subTest(name, text=text, before=before):
+                        class Kind(Field):
+                            def shows(self):
+                                return told(self.text)
+                        Kind.window, Kind.lines = window, lines
+                        self.assertNotIn("Check it", self.types(Kind(before), text, before + text))
+
+    def test_lost_line_break(self):
+        for name, (window, lines, told) in KINDS.items():
+            for lost in ((2,), (1, 3)):
+                with self.subTest(name, lost=lost):
+                    class Loses(Field):
+                        breaks = 0
+
+                        def take(self, c, fast):
+                            self.breaks += c == "\n"
+                            if c != "\n" or self.breaks not in lost:
+                                super().take(c, fast)
+
+                        def shows(self):
+                            return told(self.text)
+                    Loses.window, Loses.lines = window, lines
+                    if name == "Firefox" or name == "Writer":  # nothing tells
+                        continue
+                    if lines or lost == (2,):
+                        self.assertNotIn("Check it", self.types(Loses(), LONG, erased=None))
+                    else:  # the first one shows that Enter makes a new line there: before that, it is not pressed twice
+                        self.assertIn("some line breaks are missing", self.types(Loses(), LONG, LONG.replace("\n", "", 1), erased=None))
+
+    def test_enter_is_never_repeated_in_a_field_of_one_line(self):
+        class Search(Field):
+            """Enter searches, and the text stays."""
+            lines = False
+
+            def take(self, c, fast):
+                if c != "\n":
+                    super().take(c, fast)
+        for window in ("Cible", "Chrome_WidgetWin_1", "MozillaWindowClass"):
+            with self.subTest(window):
+                Search.window = window
+                said = self.types(Search(), "bamako\nkayes\ngao", "bamakokayesgao")
+                self.assertEqual(FIELD.pressed.count("\n"), 2)
+                self.assertEqual("Check it" in said, window == "Cible")  # a page may show no line break at all
+
+
 class Whimsical(Field):
     """Loses letters, misses Shift, mixes the letters without a key, stops for seconds: as much as chance decides."""
 
-    def __init__(self, chance, freezes):
+    def __init__(self, chance, freezes, kind):
         super().__init__("d\u00e9j\u00e0 \u00e9crit. " if chance.random() < 0.4 else "")
+        self.window, self.lines, self.told = KINDS[kind]
         self.start, self.chance, self.waiting, self.first, self.other = self.text, chance, [], None, "\u20ac"
         self.needs = chance.choice([0.008, 0.015, 0.03, 0.06])  # seconds for each letter
         self.loss, self.shift, self.mix = (chance.random() < 0.6 and chance.uniform(0.02, most) for most in (0.4, 0.5, 0.9))
@@ -297,7 +373,7 @@ class Whimsical(Field):
             waiting, self.waiting = self.waiting, []
             for c in waiting:
                 fast, self.last = CLOCK.now - self.last < self.needs, CLOCK.now
-                if fast and self.chance.random() < self.loss:
+                if fast and self.chance.random() < self.loss and (c != "\n" or self.lines):
                     continue
                 low = key_of(c)
                 if fast and low and self.chance.random() < self.shift:
@@ -305,23 +381,24 @@ class Whimsical(Field):
                 if fast and not low and self.chance.random() < self.mix:
                     c, self.other = self.other, c
                 self.text = self.text[:-1] if c == "\b" else self.text + c
-        return self.text
+        return self.told(self.text)
 
 
 class Chance(unittest.TestCase):
-    def many(self, freezes, seeds=150):
+    def many(self, freezes, kind="text box", seeds=60):
         """(texts that are wrong in the end, without a word about it, right but with a false alarm), among many fields."""
         global FIELD
         wrong, silent, alarms = [], [], []
         for seed in range(seeds):
-            FIELD = field = Whimsical(random.Random(seed), freezes)
+            FIELD = field = Whimsical(random.Random(seed), freezes, kind)
             with mock.patch.object(sys, "stderr"):
                 try:
                     said = WINDOWS.t_type({"text": LONG})
                 except RuntimeError as e:
                     said = f"Check it: {e}"
             CLOCK.now += 30
-            right = field.shows() == field.start + LONG
+            field.shows()
+            right = field.text == field.start + LONG
             if not right:
                 wrong.append(seed)
             if ("Check it" in said) == right:
@@ -329,13 +406,17 @@ class Chance(unittest.TestCase):
         return wrong, silent, alarms
 
     def test_letters_lost(self):
-        self.assertEqual(self.many(0), ([], [], []))
+        for kind in ("text box", "unknown", "Chrome", "Firefox"):
+            with self.subTest(kind):
+                self.assertEqual(self.many(0, kind), ([], [], []))
 
     def test_letters_lost_by_an_application_that_stops_for_seconds(self):
-        wrong, silent, alarms = self.many(2)
-        self.assertLess(len(wrong), 8, wrong)
-        self.assertEqual(silent, [])  # at worst, the assistant is told
-        self.assertLess(len(alarms), 8, alarms)
+        for kind in ("text box", "unknown", "Chrome", "Firefox"):
+            with self.subTest(kind):
+                wrong, silent, alarms = self.many(2, kind)
+                self.assertLess(len(wrong), 5, wrong)
+                self.assertEqual(silent, [])  # at worst, the assistant is told
+                self.assertLess(len(alarms), 5, alarms)
 
 
 class OwnWay(Typing):

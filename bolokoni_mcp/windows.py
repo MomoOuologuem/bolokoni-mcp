@@ -149,7 +149,7 @@ def click_at(x, y, button="left", clicks=1, held=()):
         for vk in held:
             w.key(vk, True)
         for _ in range(clicks):
-            w.button(button, True)
+            w.button(button, True, (x, y))
             time.sleep(0.02)
             w.button(button, False)
             nap(0.05)
@@ -189,7 +189,7 @@ def t_drag(args):
     try:
         for vk in held:
             w.key(vk, True)
-        w.button(button, True)
+        w.button(button, True, a)
         nap(0.08)  # an application waits a little before it takes it for a drag
         w.digested(1.5)  # and a drawing program may need a second to begin its first line
         slide(a, b, max(0.2, min(5.0, float(args.get("duration", 0.4)))))
@@ -353,46 +353,55 @@ class Writing:
         self.text, self.pause, self.done = text, pause, 0
         self.front, self.drawn, self.look = w.foreground(), COORD.drawing(), time.monotonic() + 0.12
         self.tells = field_text() is not None
-        self.watching = w.class_of(self.front) not in CONSOLES
-        self.hurt = self.proved = False  # has the application lost letters? has the field already shown some as they were typed?
+        kind = w.class_of(self.front)
+        self.watching = kind not in CONSOLES
+        self.page, self.silent = kind.startswith(("Chrome_", "Mozilla")), kind.startswith("Mozilla")  # see new_lines
+        self.lines = w.many_lines()  # is it sure that this field shows its line breaks?
+        self.hurt = self.proved = self.joined = self.parts = False  # it has lost letters; has shown some; has not shown a line break; tells one paragraph at a time
 
     def run(self):
         while self.done < len(self.text):
             began = time.monotonic()
             was = before() if self.watching else None
             self.watching = self.watching and time.monotonic() - began < 0.25  # too slow to be asked all the time
-            if self.text[self.done] == "\n":
-                self.enter(was)
-                continue
-            first = not self.done or self.text[self.done - 1] == "\n"
-            some = re.match("\t|[^\n\t]+", self.text[self.done:self.done + self.STEP])[0]
+            first = not self.done
+            breaks = re.match("\n*", self.text[self.done:])[0]
+            if breaks:
+                first, (was, breaks) = True, self.enter(breaks, was)
+            some = re.match("\t|[^\n\t]*", self.text[self.done:self.done + self.STEP])[0]
             for c in some:
                 self.send(c)
                 self.done += 1
-            if self.watching and was is not None and some != "\t":
-                self.watching = self.mend(some, was, first)
+            if self.watching and was is not None and some.strip("\t"):
+                self.watching = self.mend(breaks, some, was, first)
             if self.drawn:
                 self.follow()
         nap(0.06)
         w.digested()  # it may have stopped for a moment, for instance to load the letters of another script
         return "" if self.text.endswith("\n") else self.trouble(self.text)
 
-    def enter(self, was):
-        """A line break. The last one often sends: not if the text went elsewhere."""
-        if self.done and self.done == len(self.text) - 1:
-            trouble, was = self.trouble(self.text[:-1]), None
+    def enter(self, breaks, was):
+        """Line breaks. The last ones often send: not if the text went elsewhere.
+        Returns what is before the letters that follow, and which line breaks should show with them."""
+        if self.done and self.done + len(breaks) == len(self.text):
+            trouble, was = self.trouble(self.text[:self.done]), None
             if trouble:
                 raise RuntimeError(f"Enter was not pressed after the text.{trouble} Look at the screen: something else may have the keyboard")
-        self.send("\n")
-        self.done += 1
-        if was is None:
-            return
-        if "\n" in was and was[-1] != "\n":  # a field of several lines: it is a letter like the others
-            self.watching = self.mend("\n", was)
-            return
-        end = time.monotonic() + 0.5
-        while before() == was and time.monotonic() < end:  # the next letters are compared with what follows
+        for c in breaks:
+            self.send(c)
+            self.done += 1
+        end = time.monotonic() + 0.2
+        while was is not None:
+            now = before(len(was) + 80)
+            if now is None or was not in now:
+                self.parts = True
+                return now, ""
+            if now[now.rfind(was) + len(was):] if was else now:
+                break
+            if time.monotonic() > end:  # a web page shows a line break only with the next letter; an empty paragraph shows nothing
+                return was, breaks if was or self.lines else ""
             nap(0.012)
+        return was, breaks
 
     def send(self, c):
         now = w.foreground()
@@ -418,29 +427,44 @@ class Writing:
             COORD.publish(*at)
         self.look = time.monotonic() + max(0.12, 4 * (time.monotonic() - began))  # a fifth of the time at most
 
-    def mend(self, said, was, first=False):
-        """Type again the letters that the application lost. False if it has its own way of writing: better not to insist."""
+    def new_lines(self, breaks, shows):
+        """Are the line breaks there? A web page shows several as one, and Firefox often none at all."""
+        return self.silent or shows[:len(shows) - len(bare(shows))].count("\n") >= (min(1, len(breaks)) if self.page else len(breaks))
+
+    def mend(self, breaks, said, was, first=False):
+        """Type again what the application lost of these line breaks and letters. False if it has its own way of writing: better not to insist.
+        Enter is pressed again only where it is sure that it makes a new line."""
         last = None
         for turn in range(8):
             shows = shown(said, was, more=not turn)
-            if shows is None or fits(shows, said, more=not turn):
-                self.proved = self.proved or shows is not None
+            if shows is None:
                 return True
-            if shows == last and self.pause >= 0.1 or not (shows or turn or self.proved or said == "\n"):  # a field may show nothing on purpose
+            text, there = bare(shows), self.new_lines(breaks, shows)
+            right = fits(shows, said, more=not turn)
+            if right and (there or not self.lines):
+                self.proved, self.joined = True, self.joined or not there
+                self.lines = self.lines or bool(breaks) and there and not self.silent
+                return True
+            if shows == last and self.pause >= 0.1 or not (shows or turn or self.proved):  # a field may show nothing on purpose
                 return False
-            if not turn and not lost(shows, said, first):
+            if not (turn or right or lost(text, said, first)):
                 return True
-            print(f"[bolokoni] {len(said)} letters came as {len(shows)}: the application had lost some", file=sys.stderr, flush=True)
+            print(f"[bolokoni] {len(breaks + said)} letters came as {len(shows)}: the application had lost some", file=sys.stderr, flush=True)
             self.hurt, self.pause = True, max(2 * self.pause, 0.1 if shows == last else 0.03)
-            last, sure = shows, len(os.path.commonprefix((flat(shows), flat(said))))
-            for _ in shows[sure:]:
+            last = shows
+            if text and not there and self.lines:  # all of it again, from the line break
+                gone, sure, rest = shows, "", breaks + said
+            else:
+                n = len(os.path.commonprefix((flat(text), flat(said))))
+                gone, sure, rest = text[n:], said[:n], said[n:]
+            for _ in gone:
                 self.send("\b")
-            if not shows[sure:]:  # nothing to erase: is the end lost, or only late? One letter will tell
-                self.send(said[sure])
-                sure += 1
-            got = shown(said[:sure], was, patience=3)
-            if got is None or fits(got, said[:sure]):
-                for c in said[sure:]:
+            if not gone:  # nothing to erase: is the end lost, or only late? One letter will tell
+                self.send(rest[0])
+                sure, rest = sure + rest[0], rest[1:]
+            got = shown(sure, was, patience=3)
+            if got is None or fits(got, sure):
+                for c in rest:
                     self.send(c)
             elif got == shows:  # it takes no more letters, or does not erase
                 return False
@@ -449,16 +473,19 @@ class Writing:
     def trouble(self, text):
         """Did the field get what was typed? A word for the assistant if not. The last line tells, unless letters were lost before."""
         last = re.split("[\n\t]", text)[-1][-60:]  # a tab may lead to another field, or cell
-        want, one_line = text if self.hurt and "\t" not in text else last, lambda v: " ".join(flat(v or "").split())
+        want = text if self.hurt and not self.parts and "\t" not in text else last
+        plain = lambda v: " ".join(flat(v or "").replace("\n", "").split())
         if not self.tells or not want:
             return ""
         for _ in range(8):  # the application may be a little late
             now = field_text(len(want) + 400)
-            if now is None or one_line(want) in one_line(now):
+            if now is None:
                 return ""
+            if plain(want) in plain(now):
+                return " Check it: some line breaks are missing." if self.joined and (self.lines or not self.page) else ""
             nap(0.06)
-        wrong = next((x for x in want.split("\n") if one_line(x) not in one_line(now)), None)
-        return " Check it: " + (f"the field does not show {wrong[-60:]!r}." if wrong else "some line breaks are missing.")
+        wrong = next((x for x in want.split("\n") if plain(x) not in plain(now)), want)
+        return f" Check it: the field does not show {wrong[-60:]!r}."
 
 
 def flat(s):
@@ -477,9 +504,14 @@ def alike(got, want):
     return len(got) == len(want) and all(a in (b, b.upper()) for a, b in zip(flat(got), flat(want)))  # a capital at the beginning of a sentence is fine
 
 
+def bare(got):
+    """Without the line breaks, or the tab, that came before these letters."""
+    return got.lstrip("\n\t")
+
+
 def fits(got, said, more=False):
     """more: the field may have completed what is typed."""
-    return alike(got[:len(said)] if more else got, said)
+    return alike(bare(got)[:len(said)] if more else bare(got), said)
 
 
 def shown(said, was, more=False, patience=0.0):
@@ -492,12 +524,10 @@ def shown(said, was, more=False, patience=0.0):
         if at < 0:  # it does not tell any more, or what was there before has changed too
             return None
         got = now[at + len(was):]
-        if got[:1] in ("\n", "\t") and got[:1] != said[:1]:  # the line break before these letters was late
-            got = got[1:]
         if fits(got, said, more):
             return got
         if got != last:  # letters that miss at the end may only be late
-            last, calm = got, time.monotonic() + (0.3 if not alike(got, said[:len(got)]) else 1.2 if got or said == "\n" else 2.5)
+            last, calm = got, time.monotonic() + (0.3 if not fits(got, said[:len(bare(got))]) else 1.2 if got else 2.5)
         if time.monotonic() > (limit if patience else min(limit, calm)):
             return got
         nap(0.012)
