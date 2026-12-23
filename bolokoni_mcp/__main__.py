@@ -9,6 +9,9 @@ Run it with the system Python (/usr/bin/python3)."""
 
 
 def main():
+    # MCP is UTF-8 whatever the system uses: Windows would garble \u025b, \u0254 or N'Ko
+    for stream in (sys.stdin, sys.stdout):
+        stream.reconfigure(encoding="utf-8")
     if sys.platform == "darwin":
         from .macos import main as run
     elif sys.platform == "win32":

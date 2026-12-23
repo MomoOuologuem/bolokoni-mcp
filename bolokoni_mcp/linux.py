@@ -49,7 +49,8 @@ except ImportError:  # isolated mode hides packages installed for this user only
     except ImportError:
         np = None
 
-from . import __version__  # noqa: E402
+from . import __version__, i18n  # noqa: E402
+from .agents import AGENT_TOOLS, INSTRUCTIONS as AGENT_INSTRUCTIONS, AgentError, Coordinator, with_agent_tools  # noqa: E402
 from .workflow import SequenceEngine  # noqa: E402
 
 MAX_WIDTH = int(os.environ.get("BOLOKONI_MAX_WIDTH", "1280"))
@@ -945,7 +946,7 @@ USEFUL = ROW_ROLES + TEXT_ROLES + ("push button", "button", "toggle button", "ch
 
 
 def norm(v):
-    v = unicodedata.normalize("NFKD", v or "")
+    v = unicodedata.normalize("NFKD", v or "").replace("\u2019", "'").replace("\u2018", "'")
     return " ".join("".join(c for c in v if not unicodedata.combining(c)).lower().split())
 
 
@@ -2312,20 +2313,36 @@ def call_tool(name, args):
     return out
 
 
+def save_view():
+    return _target
+
+
+def restore_view(view):
+    global _target
+    _target = view
+
+
+COORD = Coordinator(save_view, restore_view)
+
+
 def handle(m):
     meth, p = m.get("method"), m.get("params") or {}
     if meth == "initialize":
+        COORD.hello(p)
         return {"protocolVersion": p.get("protocolVersion", "2025-06-18"), "capabilities": {"tools": {}},
-                "serverInfo": {"name": "bolokoni", "version": __version__}, "instructions": INSTRUCTIONS}
+                "serverInfo": {"name": "bolokoni", "version": __version__}, "instructions": INSTRUCTIONS + AGENT_INSTRUCTIONS + i18n.instructions()}
     if meth == "ping":
         return {}
     if meth == "tools/list":
-        return {"tools": tool_list()}
+        return {"tools": with_agent_tools(tool_list())}
     if meth == "tools/call":
+        name = p.get("name")
         try:
-            return {"content": call_tool(p.get("name"), p.get("arguments") or {}), "isError": False}
+            if name not in TOOLS and name not in AGENT_TOOLS:
+                raise ToolError(f"Unknown tool: {name}")
+            return {"content": COORD.call(name, p.get("arguments") or {}, lambda a: call_tool(name, a)), "isError": False}
         except Exception as e:
-            return {"content": [text(f"{e if isinstance(e, ToolError) else type(e).__name__ + ': ' + str(e)}")], "isError": True}
+            return {"content": [text(f"{e if isinstance(e, (ToolError, AgentError)) else type(e).__name__ + ': ' + str(e)}")], "isError": True}
     raise LookupError(meth)
 
 

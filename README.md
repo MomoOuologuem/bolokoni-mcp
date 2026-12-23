@@ -24,7 +24,15 @@
 | List, focus, minimize, maximize, close windows | yes | yes | yes | list only (1st iteration) |
 | Put a window on the left or right half of the screen | yes | no | yes | no |
 | Wait for a window or text to appear | yes | yes | yes | no |
+| Breathing green border while Bolokoni uses the screen | yes | no | no | no |
+| **Esc** stops the assistant, even in the middle of an action | yes | no | no | no |
+| Several agents at once (turns, messages, shared tasks) | yes | yes | yes | yes (not yet tested) |
+| A named, coloured cursor on screen for each agent | yes | no | no | no |
 | MCP tool annotations (`readOnlyHint`, `destructiveHint`) | yes | yes | yes | yes |
+
+On macOS a green border breathes around the main screen, with the title "Bolokɔni is using your computer", from the first call until 20 seconds after the last one. It lets clicks through and is left out of the assistant's screenshots. If **Reduce motion** is on in the macOS settings, it stays still.
+
+**Press Esc to stop** (macOS), while the green border is shown. The action under way is cut short, held keys and buttons are released, and every Bolokoni server refuses to do anything more. To go on, tell the assistant in the chat; each client has to be told separately. An Esc pressed by an agent does not count. Your Esc also reaches the application in front, as usual. It does not work while a password field has the focus, because macOS hides the keyboard then, nor with the border turned off. The title only mentions Esc if macOS allows Bolokoni to see it (the Accessibility permission above is normally enough).
 
 On Linux the pointer glides to its target, so you can follow what is happening.
 
@@ -98,8 +106,14 @@ Optional environment variables:
 | `BOLOKONI_MAX_WIDTH` | `1280` | Largest width of screenshots, in pixels |
 | `BOLOKONI_JPEG_QUALITY` | `0.6` (macOS), `70` (Linux) | Quality of screenshots: 0 to 1 on macOS, 1 to 100 on Linux |
 | `BOLOKONI_SETTLE` | `0.3` (macOS), `0.4` (Linux) | Seconds to wait before the screenshot that follows an action |
-| `BOLOKONI_GLIDE` | `0.6` | Linux: longest pointer movement, in seconds; `0` jumps |
+| `BOLOKONI_GLIDE` | `0.6` (Linux), `0.35` (macOS) | Longest pointer movement, in seconds; `0` jumps |
 | `BOLOKONI_IDLE_CLOSE` | `120` | Linux: seconds without use before screen sharing stops |
+| `BOLOKONI_LANG` | language of the system | `fr`, `bm`, `nqo` or `en`, see [Languages](#languages) |
+| `BOLOKONI_AGENT` | client name and process number | Name of the agent using this server |
+| `BOLOKONI_BORDER` | `on` | macOS: green border while Bolokoni uses the screen; `off` hides it, and Esc no longer stops Bolokoni |
+| `BOLOKONI_OVERLAY` | `on` | macOS: agent cursors on the screen. `on` shows them always, `several` from two agents on, `off` draws nothing at all, border included |
+| `BOLOKONI_OVERLAY_RECORD` | unset | macOS: `1` lets screenshots and screen recordings show the border and the agent cursors (to film a demo) |
+| `BOLOKONI_STATE_DIR` | see [Several agents](#several-agents) | Folder that the agents share |
 | `BOLOKONI_ALLOW_SELF` | unset | Allow Bolokoni to operate the application that runs the assistant (development only; removes the safeguard that keeps it from typing in the Claude window). |
 
 ## Tools
@@ -126,7 +140,7 @@ Optional environment variables:
 
 **`open_application`** — Open or focus an app by name.
 
-**`open_url`** — Open an http(s) URL in the default browser.
+**`open_url`** — Open an http(s) URL in the default browser. On macOS, the next addresses reuse the tab the agent opened, as long as it still shows the same site; `new_tab=true` opens another.
 
 **`find_elements`** — List buttons, fields, menus and texts of the window in use, as text. Filter by name or role. Faster than a screenshot.
 
@@ -166,6 +180,63 @@ The engine waits for an element before clicking it, skips steps whose target is 
 
 All action tools accept `screenshot_after=true` to get a fresh screenshot once the action is done, and `settle` to tune the delay.
 
+## Languages
+
+Bolokoni works in French (`fr`), Bamanankan (`bm`), N'Ko (`nqo`) and English (`en`). Set the language in your client's configuration:
+
+```json
+{
+  "mcpServers": {
+    "bolokoni": {
+      "command": "/usr/bin/python3",
+      "args": ["/path/to/bolokoni-mcp/bolokoni.py"],
+      "env": {"BOLOKONI_LANG": "nqo"}
+    }
+  }
+}
+```
+
+- The assistant is asked to write to you in that language. How well it does depends on the assistant.
+- On macOS, the title of the green border, the agent cursors and their counter use it too. Without `BOLOKONI_LANG` they follow the language of the system.
+- Whatever the setting, you can type, search and name agents in any of these scripts: `ɛ`, `ɔ`, `ɲ`, `ŋ`, French accents and N'Ko with its tone marks. Names on the screen are found with or without accents and tone marks.
+
+The N'Ko texts are the Bamanankan ones written in the N'Ko script, without tone marks. Corrections from native readers are welcome: all the texts are in `bolokoni_mcp/i18n.py`.
+
+## In the background
+
+On macOS, `background` works in a window that stays behind the others. You keep your pointer, your keyboard and the window you are using. Ask for it in plain words: "write this in Word in the background".
+
+**`background`** — `look` (image of the window, even hidden), `read` (its elements), `type`, `key`, `click` (by name), `scroll`, `open` (an application or a page). `window` is the exact title, or the application if it has only one window.
+
+- **It never writes in the wrong place on purpose.** If several windows match, or if you are using that application, it refuses. While typing it checks every 25 characters, and stops if you come to that application or change its window.
+- **No click by position**, only by name.
+- **No border and no cursor** over your work: the counter in the corner says which agent is busy in the background. Esc is yours again, so it does not stop this work: use the application, or tell the assistant.
+- The window must be on the current Space and not minimized. Tested with Word, TextEdit, Dictionary and Chrome; some applications may ignore keys sent this way.
+- **In Chrome**, fields, buttons, links, scrolling and the address bar work. The first page opens a new tab, and Chrome may show for an instant before your window comes back; the next pages of the same agent reuse that tab. Copy, paste, cut, undo and closing the tab with cmd+w do not work from a page: Chrome ignores them when it is behind.
+
+## Several agents
+
+Several agents can use the same desktop: subagents of one client, or several clients each with its own Bolokoni. There is only one pointer and one keyboard, so they look and think in parallel but **act in turn**.
+
+- **One action at a time.** An action, a `batch` or a `run_sequence` is never mixed with that of another agent.
+- **Control for a longer job.** `agent_control` with `take` keeps the others from acting until `release`, or until 60 seconds pass without an action (`seconds` changes that). They can still take screenshots.
+- **No blind typing.** If another agent has used the desktop since an agent last looked, its next click by position, keystroke or unaddressed `click_element` is refused until it looks again.
+- **Own coordinates.** Each agent keeps the scale of its own last screenshot (macOS).
+- **You can see who does what.** On macOS, each agent has a coloured cursor with its name and what it is doing (`clicking Downloads`, `typing`), and a counter in the corner. Typed text, commands and addresses are never shown. The cursors let clicks through and are left out of the agents' own screenshots. The cursor of the agent at work moves in real time: with the pointer, and with the text while it types. The others mark where their agent last acted; the real pointer is still shared.
+- **You can read along.** While an agent types on macOS, the page scrolls to keep the line in view, and typing waits when the application falls behind. This needs an application that tells where its insertion point is (Word and TextEdit do); in the others, text is typed as before.
+
+Agents that share one server must pass their name in the `agent` argument that every tool accepts. Without it they count as one agent. For example, ask Claude Code: "Use two subagents, named Researcher and Writer. Each passes its name as `agent` to Bolokoni."
+
+**`agents`** — Who is here, who has control, how many tasks are open.
+
+**`agent_control`** — `take` (`reason`, `seconds`, `wait`) or `release` control of the desktop, or `resume` after you pressed Esc and then asked to go on.
+
+**`agent_message`** — `send` a `text` to an agent or to `all`, or `read` new messages.
+
+**`agent_tasks`** — Shared list: `add` (`title`, `details`, `assign_to`, `after`), `list`, `claim`, `done`, `fail`, `release`, `remove`. The tasks of an agent that disappears become free again.
+
+Bolokoni does not start agents itself: your client does. What they share is kept in a file readable only by you, in `~/Library/Application Support/bolokoni` (macOS), `~/.local/share/bolokoni` (Linux) or `%LOCALAPPDATA%\bolokoni` (Windows). Messages and finished tasks are deleted after a day, other tasks after a week.
+
 ## Tips
 
 - **Always prefer `click_element` over `click` with coordinates** — it finds the exact position itself and is resilient to window moves.
@@ -188,6 +259,12 @@ python3 tests/test_logic.py
 ```
 
 Unit tests for the pure logic (normalization, element matching) — no desktop needed.
+
+```bash
+python3 tests/test_agents.py
+```
+
+Several agents: turns, messages, tasks, and two real servers side by side. It does not touch your desktop either.
 
 ## License
 

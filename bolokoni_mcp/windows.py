@@ -22,7 +22,8 @@ import subprocess
 import sys
 import time
 
-from . import __version__ as SERVER_VERSION
+from . import __version__ as SERVER_VERSION, i18n
+from .agents import AGENT_TOOLS, INSTRUCTIONS as AGENT_INSTRUCTIONS, Coordinator, with_agent_tools  # noqa: E402
 from .workflow import SequenceEngine  # noqa: E402
 
 user32 = ctypes.windll.user32
@@ -598,23 +599,23 @@ TOOLS = {
                   {"text": _S, "char_delay": N}, ["text"], False, True),
     "key": (t_key, "Press a key or combo: 'return', 'esc', 'tab', 'ctrl+c', 'f5'...",
             {"keys": _S, "repeat": I}, ["keys"], False, True),
-    "cursor_position": (lambda a: "cursor_position: " + NOT_YET, {}, [], True, False),
+    "cursor_position": (lambda a: "cursor_position: " + NOT_YET, "Not available on Windows yet.", {}, [], True, False),
     "open_application": (t_open_application, "Open or focus an application by name.", {"name": _S}, ["name"], False, True),
     "open_url": (lambda a: subprocess.run(["cmd", "/c", "start", a["url"]], check=True).returncode or f"opened {a['url']}",
-                 {"url": _S}, ["url"], False, True),
-    "find_elements": (lambda a: "find_elements: " + NOT_YET, {}, [], True, False),
-    "click_element": (lambda a: "click_element: " + NOT_YET, {}, [], False, True),
-    "wait_for": (lambda a: "wait_for: " + NOT_YET, {}, [], True, True),
+                 "Open a web address in the default browser.", {"url": _S}, ["url"], False, True),
+    "find_elements": (lambda a: "find_elements: " + NOT_YET, "Not available on Windows yet.", {}, [], True, False),
+    "click_element": (lambda a: "click_element: " + NOT_YET, "Not available on Windows yet.", {}, [], False, True),
+    "wait_for": (lambda a: "wait_for: " + NOT_YET, "Not available on Windows yet.", {}, [], True, True),
     "list_windows": (t_list_windows, "List open windows as text.", {}, [], True, False),
-    "window": (lambda a: "window actions: " + NOT_YET, {}, [], False, True),
+    "window": (lambda a: "window actions: " + NOT_YET, "Not available on Windows yet.", {}, [], False, True),
     "frontmost_app": (t_frontmost_app, "Name and PID of the foreground window.", {}, [], True, False),
-    "list_apps": (lambda a: "list_apps: " + NOT_YET, {}, [], True, False),
+    "list_apps": (lambda a: "list_apps: " + NOT_YET, "Not available on Windows yet.", {}, [], True, False),
     "wait": (t_wait, "Wait up to 10 seconds.", {"seconds": N}, [], True, True),
     "clipboard_read": (t_clipboard_read, "Read the clipboard text.", {}, [], True, False),
     "clipboard_write": (t_clipboard_write, "Set the clipboard text.", {"text": _S}, ["text"], False, False),
     "check_permissions": (t_status, "Check session state (Windows reports permissions as available).", {}, [], True, False),
     "status": (t_status, "Session state: platform, screen size, server version.", {}, [], True, False),
-    "batch": (lambda a: "batch: " + NOT_YET, {}, [], False, True),
+    "batch": (lambda a: "batch: " + NOT_YET, "Not available on Windows yet.", {}, [], False, True),
     "run_sequence": (t_run_sequence, "Execute a sequence of desktop actions with intelligence between steps: "
                                      "wait for elements before acting, skip missing ones, repeat, pause, "
                                      "and screenshot after each step. Each step is "
@@ -651,6 +652,9 @@ def _call(name, args):
     return content
 
 
+COORD = Coordinator()  # coordinates are screen pixels: nothing to remember for each agent
+
+
 # ------------------------------------------------------------ JSON-RPC -----
 def _write(msg):
     sys.stdout.write(json.dumps(msg) + "\n")
@@ -670,26 +674,27 @@ def main():
         try:
             method = req.get("method")
             if method == "initialize":
+                COORD.hello(req.get("params"))
                 res = {
                     "protocolVersion": req.get("params", {}).get("protocolVersion", "2025-06-18"),
                     "capabilities": {"tools": {"listChanged": False}},
                     "serverInfo": {"name": "bolokoni", "version": SERVER_VERSION},
                     "instructions": "Control this Windows computer. Use screenshot, click, move_mouse, drag, scroll, "
                                     "type_text, key, open_application, open_url, list_windows, frontmost_app, "
-                                    "clipboard_read/write, wait. The Windows backend is a first iteration.",
+                                    "clipboard_read/write, wait. The Windows backend is a first iteration." + AGENT_INSTRUCTIONS + i18n.instructions(),
                 }
             elif method == "ping":
                 res = {}
             elif method == "tools/list":
-                res = {"tools": [_tool_schema(n) for n in TOOLS]}
+                res = {"tools": with_agent_tools([_tool_schema(n) for n in TOOLS])}
             elif method == "tools/call":
                 params = req.get("params", {})
                 name = params.get("name")
-                if name not in TOOLS:
+                if name not in TOOLS and name not in AGENT_TOOLS:
                     res = {"content": [{"type": "text", "text": f"Error: unknown tool {name}"}], "isError": True}
                 else:
                     try:
-                        res = {"content": _call(name, params.get("arguments") or {}), "isError": False}
+                        res = {"content": COORD.call(name, params.get("arguments") or {}, lambda a: _call(name, a)), "isError": False}
                     except Exception as e:
                         res = {"content": [{"type": "text", "text": f"Error: {e}"}], "isError": True}
             else:

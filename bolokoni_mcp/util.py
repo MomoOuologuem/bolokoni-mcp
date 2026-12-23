@@ -6,6 +6,7 @@ They can be unit-tested on any platform.
 from __future__ import annotations
 
 import unicodedata
+from urllib.parse import urlsplit
 
 # Roles that are usually just labels of something else: shown once per distinct name.
 WEAK_ROLES = frozenset({"text", "group", "image", "heading", "cell", "row", "tabs",
@@ -35,6 +36,7 @@ ROLE_KINDS = {
 def norm(v: str | None) -> str:
     """Fold accents, case and whitespace: 'Save As…' -> 'save as'."""
     v = unicodedata.normalize("NFKD", v or "")
+    v = v.replace("\u2019", "'").replace("\u2018", "'")  # l\u2019onglet, as French interfaces write it
     folded = " ".join("".join(c for c in v if not unicodedata.combining(c)).lower().split())
     folded = folded.rstrip(". ")
     return folded or v
@@ -91,3 +93,9 @@ def meet(a, b):
 
 
 ALL_BOX = (-10.0 ** 6, -10.0 ** 6, 10.0 ** 6, 10.0 ** 6)
+
+
+def site(url: str) -> str:
+    """Host of a web address, without www."""
+    host = (urlsplit(url or "").hostname or "").lower()
+    return host[4:] if host.startswith("www.") else host
