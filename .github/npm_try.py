@@ -30,8 +30,8 @@ def ask(method, **params):
     return json.loads(line)
 
 
-def tool(name, **arguments):
-    r = ask("tools/call", name=name, arguments=arguments)
+def tool(name, /, **arguments):
+    r = ask("tools/call", **{"name": name, "arguments": arguments})
     parts = r.get("result", {}).get("content", [])
     if any(c["type"] == "image" for c in parts):
         return "image of %d characters " % len(next(c["data"] for c in parts if c["type"] == "image")) + " ".join(c.get("text", "") for c in parts)
