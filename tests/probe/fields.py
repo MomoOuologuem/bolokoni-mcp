@@ -25,7 +25,12 @@ def look(what):
     out, last = [], None
     for ms in (0, 60, 200, 500):
         time.sleep(ms / 1000)
-        now = (w.UI.before_caret(70), w.UI.caret())
+        def ask(f, *a):
+            try:
+                return f(*a)
+            except OSError as e:
+                return f"<{e}>"[:60]
+        now = (ask(w.UI.before_caret, 70), ask(w.UI.caret))
         if now != last:
             out.append(f"+{ms} ms {(now[0] or '')[-34:] if now[0] is not None else None!r} {now[1]}")
             last = now
@@ -40,7 +45,7 @@ with open(os.path.join(prof, "user.js"), "w") as f:
 flags = ["--no-first-run", "--no-default-browser-check", "--disable-sync"]
 for name, cmd in (("edge", [find("Microsoft", "Edge", "Application", "msedge.exe"), *flags, "--user-data-dir=" + os.path.join(L.WORK, "edge")]),
                   ("firefox", [find("Mozilla Firefox", "firefox.exe"), "-no-remote", "-profile", prof])):
-    if not cmd[0]:
+    if not cmd[0] or name == "edge":
         print("no", name); continue
     print("=====", name, flush=True)
     L.subprocess.Popen(cmd + [site.url])
