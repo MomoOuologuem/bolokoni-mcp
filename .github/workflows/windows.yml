@@ -1,0 +1,50 @@
+# Bolokoni on real Windows desktops: unit tests, then clicks, typing, menus, browsers and drawings on the screen.
+name: Windows
+
+on:
+  push:
+    branches: [test-windows]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.14"]
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python tests/test_agents.py
+        if: always()
+      - run: python tests/test_logic.py
+        if: always()
+      - run: python tests/test_workflow.py
+        if: always()
+      - run: python tests/test_protocol.py
+        if: always()
+
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-2022, windows-11-arm]
+        groups: ["basics forms wpf", "windows notepad explorer", "agents esc reach", "web", "toolkits"]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - if: matrix.groups == 'toolkits'
+        run: python -m pip install --quiet --disable-pip-version-check PySide6-Essentials
+        continue-on-error: true
+      - run: python tests/live_windows.py --images --screen=1920x1080 ${{ matrix.groups }}

@@ -408,7 +408,7 @@ class Windows(unittest.TestCase):
         """The Windows backend cannot be imported elsewhere: check the shape of its table."""
         with open(os.path.join(ROOT, "bolokoni_mcp", "windows.py"), encoding="utf-8") as f:
             tree = ast.parse(f.read())
-        table = next(n.value for n in tree.body if isinstance(n, ast.Assign) and n.targets[0].id == "TOOLS")
+        table = next(n.value for n in tree.body if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "TOOLS")
         for k, v in zip(table.keys, table.values):
             self.assertEqual(len(v.elts), 6, k.value)
 

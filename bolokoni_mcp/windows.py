@@ -1,712 +1,925 @@
-"""Bolokoni for Windows: MCP stdio server that lets an AI assistant control Windows.
+"""Bolokoni for Windows: MCP stdio server that lets an AI assistant use the desktop.
 
-Uses only the Python standard library and ctypes calls to the Win32 API:
-user32, gdi32, kernel32, shell32. No third-party packages.
+Nothing to install: the Python standard library, and what Windows itself has. user32 moves the mouse,
+presses the keys and manages the windows; GDI and GDI+ take the images; UI Automation, made for screen
+readers, names the buttons, fields and menus of the applications and tells where they are (winapi.py).
 
-This module is a FIRST ITERATION written from a Mac: it has NOT been tested
-on Windows. Expect rough edges — report any error so it can be fixed.
-
-Covered so far: screenshot (BMP), click/move/drag/scroll (SendInput),
-keyboard (SendInput + VkKeyScan), window listing (EnumWindows), open app
-(ShellExecute), foreground window, clipboard, wait/status.
-Tools not yet ported on Windows: find_elements, click_element, wait_for,
-window actions, batch, list_apps, hotkey, zoom, cursor_position.
+Positions are real pixels of the main screen, whatever the scale of the display.
 """
 from __future__ import annotations
 
 import base64
 import ctypes
-import ctypes.wintypes
 import json
-import subprocess
+import math
+import os
 import sys
 import time
 
 from . import __version__ as SERVER_VERSION, i18n
-from .agents import AGENT_TOOLS, INSTRUCTIONS as AGENT_INSTRUCTIONS, Coordinator, with_agent_tools  # noqa: E402
-from .workflow import SequenceEngine  # noqa: E402
+from . import winapi as w
+from .agents import AGENT_TOOLS, INSTRUCTIONS as AGENT_INSTRUCTIONS, Coordinator, with_agent_tools
+from .util import ZoomView, match_elements, norm
+from .workflow import SequenceEngine
 
-user32 = ctypes.windll.user32
-gdi32 = ctypes.windll.gdi32
-kernel32 = ctypes.windll.kernel32
-shell32 = ctypes.windll.shell32
+MAX_WIDTH = int(os.environ.get("BOLOKONI_MAX_WIDTH", "1280"))
+JPEG_QUALITY = 0.7
+SETTLE = float(os.environ.get("BOLOKONI_SETTLE", "0.3"))
+GLIDE = float(os.environ.get("BOLOKONI_GLIDE", "0.35"))  # longest pointer movement, in seconds
 
-# -------------------------------------------------------------- types -----
-HWND = ctypes.wintypes.HWND
-HDC = ctypes.wintypes.HDC
-HBITMAP = ctypes.wintypes.HBITMAP
-LPARAM = ctypes.wintypes.LPARAM
-WPARAM = ctypes.wintypes.WPARAM
-DWORD = ctypes.wintypes.DWORD
-UINT = ctypes.wintypes.UINT
-WORD = ctypes.wintypes.WORD
-SHORT = ctypes.wintypes.SHORT
-LONG = ctypes.wintypes.LONG
-ULONG_PTR = ctypes.wintypes.ULONG_PTR
+_scale = {"x": 0.0, "y": 0.0, "w": 0, "h": 0}  # screen pixels for one pixel of the last screenshot
+_target = None  # last window in use that is not the assistant's
+ZOOM = ZoomView()
 
 
-class POINT(ctypes.Structure):
-    _fields_ = [("x", LONG), ("y", LONG)]
+def nap(seconds):
+    """Wait, unless the user presses Esc."""
+    end = time.monotonic() + seconds
+    while True:
+        COORD.breathe()
+        left = end - time.monotonic()
+        if left <= 0:
+            return
+        time.sleep(min(left, 0.03))
 
 
-class RECT(ctypes.Structure):
-    _fields_ = [("left", LONG), ("top", LONG), ("right", LONG), ("bottom", LONG)]
+# --------------------------------------------------------------- images ----
+def scale():
+    """Coordinates given by the assistant are pixels of the last screenshot, or of one it would get now."""
+    if not _scale["w"]:
+        sw, sh = w.screen_size()
+        width = min(MAX_WIDTH, sw)
+        _scale.update(x=sw / width, y=sh / round(sh * width / sw), w=width, h=round(sh * width / sw))
+    return _scale
 
 
-class BITMAPINFOHEADER(ctypes.Structure):
-    _fields_ = [
-        ("biSize", DWORD),
-        ("biWidth", LONG),
-        ("biHeight", LONG),
-        ("biPlanes", WORD),
-        ("biBitCount", WORD),
-        ("biCompression", DWORD),
-        ("biSizeImage", DWORD),
-        ("biXPelsPerMeter", LONG),
-        ("biYPelsPerMeter", LONG),
-        ("biClrUsed", DWORD),
-        ("biClrImportant", DWORD),
-    ]
+def on_screen(x, y):
+    """Screen position of a pixel of the screenshot: its middle."""
+    s, x, y = scale(), float(x), float(y)
+    if not (0 <= x <= s["w"] and 0 <= y <= s["h"]):
+        raise ValueError(f"({x:g},{y:g}) is outside the screenshot, which is {s['w']}x{s['h']}")
+    sw, sh = w.screen_size()
+    return min(sw - 1, int((x + 0.5) * s["x"])), min(sh - 1, int((y + 0.5) * s["y"]))
 
 
-class BITMAPFILEHEADER(ctypes.Structure):
-    _fields_ = [
-        ("bfType", WORD),
-        ("bfSize", DWORD),
-        ("bfReserved1", WORD),
-        ("bfReserved2", WORD),
-        ("bfOffBits", DWORD),
-    ]
+def in_image(x, y):
+    s = scale()
+    return int(x / s["x"]), int(y / s["y"])
 
 
-class MOUSEINPUT(ctypes.Structure):
-    _fields_ = [
-        ("dx", LONG),
-        ("dy", LONG),
-        ("mouseData", DWORD),
-        ("dwFlags", DWORD),
-        ("time", DWORD),
-        ("dwExtraInfo", ULONG_PTR),
-    ]
-
-
-class KEYBDINPUT(ctypes.Structure):
-    _fields_ = [
-        ("wVk", WORD),
-        ("wScan", WORD),
-        ("dwFlags", DWORD),
-        ("time", DWORD),
-        ("dwExtraInfo", ULONG_PTR),
-    ]
-
-
-class HARDWAREINPUT(ctypes.Structure):
-    _fields_ = [
-        ("uMsg", DWORD),
-        ("wParamL", WORD),
-        ("wParamH", WORD),
-    ]
-
-
-class _INPUTUNION(ctypes.Union):
-    _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT), ("hi", HARDWAREINPUT)]
-
-
-class INPUT(ctypes.Structure):
-    _anonymous_ = ("_input",)
-    _fields_ = [("type", DWORD), ("_input", _INPUTUNION)]
-
-# -------------------------------------------------------------- constants ---
-INPUT_MOUSE = 0
-INPUT_KEYBOARD = 1
-
-MOUSEEVENTF_MOVE = 0x0001
-MOUSEEVENTF_LEFTDOWN = 0x0002
-MOUSEEVENTF_LEFTUP = 0x0004
-MOUSEEVENTF_RIGHTDOWN = 0x0008
-MOUSEEVENTF_RIGHTUP = 0x0010
-MOUSEEVENTF_MIDDLEDOWN = 0x0020
-MOUSEEVENTF_MIDDLEUP = 0x0040
-MOUSEEVENTF_WHEEL = 0x0800
-MOUSEEVENTF_HWHEEL = 0x0100
-MOUSEEVENTF_ABSOLUTE = 0x8000
-
-KEYEVENTF_KEYUP = 0x0002
-KEYEVENTF_UNICODE = 0x0004
-KEYEVENTF_SCANCODE = 0x0008
-
-SW_SHOW = 5
-
-CF_UNICODETEXT = 13
-
-VK = {
-    "back": 0x08, "tab": 0x09, "return": 0x0D, "enter": 0x0D,
-    "shift": 0x10, "ctrl": 0x11, "control": 0x11, "alt": 0x12, "menu": 0x12,
-    "capslock": 0x14, "escape": 0x1B, "space": 0x20,
-    "pageup": 0x21, "pagedown": 0x22, "end": 0x23, "home": 0x24,
-    "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28,
-    "insert": 0x2D, "delete": 0x2E,
-    "lwin": 0x5B, "rwin": 0x5C, "apps": 0x5D,
-    "f1": 0x70, "f2": 0x71, "f3": 0x72, "f4": 0x73, "f5": 0x74,
-    "f6": 0x75, "f7": 0x76, "f8": 0x77, "f9": 0x78, "f10": 0x79,
-    "f11": 0x7A, "f12": 0x7B,
-    "numpad0": 0x60, "numpad1": 0x61, "numpad2": 0x62, "numpad3": 0x63,
-    "numpad4": 0x64, "numpad5": 0x65, "numpad6": 0x66, "numpad7": 0x67,
-    "numpad8": 0x68, "numpad9": 0x69,
-}
-for i in range(10):
-    VK[str(i)] = 0x30 + i
-for i, c in enumerate("ABCDEFGHIJKLMNOPQRSTUVWXYZ"):
-    VK[c] = 0x41 + i
-
-_WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, HWND, LPARAM)
-
-# --------------------------------------------------------------- capture ----
-def _screen_size():
-    return user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)  # SM_CXSCREEN, SM_CYSCREEN
+def image(jpeg, text):
+    return [{"type": "image", "data": base64.b64encode(jpeg).decode(), "mimeType": "image/jpeg"}, {"type": "text", "text": text}]
 
 
 def t_screenshot(args):
-    """Capture the primary screen as a BMP image (base64)."""
-    w, h = _screen_size()
-    hdc_screen = user32.GetDC(None)
-    if not hdc_screen:
-        raise RuntimeError("Cannot get screen DC")
-    try:
-        hdc_mem = gdi32.CreateCompatibleDC(hdc_screen)
-        if not hdc_mem:
-            raise RuntimeError("Cannot create memory DC")
+    sw, sh = w.screen_size()
+    width = max(200, min(int(args.get("max_width") or MAX_WIDTH), sw))
+    height = round(sh * width / sw)
+    lines = ""
+    boxes = []
+    if args.get("highlight"):
         try:
-            hbmp = gdi32.CreateCompatibleBitmap(hdc_screen, w, h)
-            if not hbmp:
-                raise RuntimeError("Cannot create compatible bitmap")
-            try:
-                gdi32.SelectObject(hdc_mem, hbmp)
-                if not gdi32.BitBlt(hdc_mem, 0, 0, w, h, hdc_screen, 0, 0, 0x00CC0020):  # SRCCOPY
-                    raise RuntimeError("BitBlt failed")
-
-                row_size = ((w * 24 + 31) // 32) * 4  # 24 bpp, row aligned to 4 bytes
-                image_size = row_size * h
-                bmi = BITMAPINFOHEADER()
-                bmi.biSize = ctypes.sizeof(BITMAPINFOHEADER)
-                bmi.biWidth = w
-                bmi.biHeight = -h  # top-down
-                bmi.biPlanes = 1
-                bmi.biBitCount = 24
-                bmi.biCompression = 0  # BI_RGB
-                bmi.biSizeImage = image_size
-
-                buf = ctypes.create_string_buffer(image_size)
-                if not gdi32.GetDIBits(hdc_mem, hbmp, 0, h, buf, ctypes.byref(bmi), 0):
-                    raise RuntimeError("GetDIBits failed")
-
-                fh = BITMAPFILEHEADER()
-                fh.bfType = 0x4D42  # 'BM'
-                fh.bfOffBits = ctypes.sizeof(BITMAPFILEHEADER) + ctypes.sizeof(BITMAPINFOHEADER)
-                fh.bfSize = fh.bfOffBits + image_size
-
-                header = ctypes.create_string_buffer(
-                    ctypes.sizeof(BITMAPFILEHEADER) + ctypes.sizeof(BITMAPINFOHEADER)
-                )
-                ctypes.memmove(header, ctypes.byref(fh), ctypes.sizeof(BITMAPFILEHEADER))
-                ctypes.memmove(
-                    ctypes.addressof(header) + ctypes.sizeof(BITMAPFILEHEADER),
-                    ctypes.byref(bmi),
-                    ctypes.sizeof(BITMAPINFOHEADER),
-                )
-
-                data = header.raw + buf.raw
-                b64 = base64.b64encode(data).decode()
-            finally:
-                gdi32.DeleteObject(hbmp)
-            gdi32.DeleteDC(hdc_mem)
-        finally:
-            user32.ReleaseDC(None, hdc_screen)
-    except Exception:
-        try:
-            user32.ReleaseDC(None, hdc_screen)
-        except Exception:
-            pass
-        raise
-
-    return [
-        {"type": "image", "data": b64, "mimeType": "image/bmp"},
-        {"type": "text", "text": f"Screenshot {w}x{h} px (BMP). Coordinates are pixels of this screenshot. "
-                                "Note: the Windows backend is a first iteration, not yet tested."},
-    ]
+            shown = [e for e in elements(scope("")[1]) if e.enabled and e.box and not e.away and e.role not in WEAK and e.name != "unnamed field"][:60]
+            boxes = [e.box for e in shown]
+            lines = "\nHighlighted clickable elements:\n" + "\n".join(
+                f"{i + 1}. {e.describe()} at ({int((e.box[0] + e.box[2] / 2) * width / sw)},{int((e.box[1] + e.box[3] / 2) * height / sh)})" for i, e in enumerate(shown))
+        except (RuntimeError, ValueError, OSError) as e:
+            lines = f"\n(highlight unavailable: {e})"
+    cx, cy = w.cursor()
+    jpeg = w.capture(0, 0, sw, sh, width, height, float(args.get("quality") or JPEG_QUALITY), dot=(cx, cy), boxes=boxes)
+    _scale.update(x=sw / width, y=sh / height, w=width, h=height)
+    px, py = in_image(cx, cy)
+    return image(jpeg, f"Screenshot {width}x{height} px (screen {sw}x{sh}), cursor at ({px},{py}) shown as a red dot. "
+                       "Use these pixel coordinates for actions, but click what has a visible name with click_element, which is exact." + lines)
 
 
 def t_inspect(args):
-    """Screenshot of the primary screen (BMP).  Element listing (find_elements)
-    is not yet ported to the Windows backend, so this returns the image only."""
-    max_w = int(args.get("max_width") or 1280)
-    quality = int(args.get("quality") or 70)
-    return t_screenshot({"max_width": max_w, "quality": quality})
+    try:
+        names = t_find_elements({})
+    except (RuntimeError, ValueError, OSError) as e:
+        names = f"(the elements cannot be read: {e})"
+    return t_screenshot({**args, "highlight": True})[:1] + [{"type": "text", "text": names}]
 
 
-# ---------------------------------------------------------------- input -----
-def _send_input(inputs):
-    n = len(inputs)
-    arr = (INPUT * n)(*inputs)
-    cb = ctypes.sizeof(INPUT)
-    sent = user32.SendInput(n, arr, cb)
-    if sent != n:
-        raise RuntimeError(f"SendInput sent {sent}/{n} inputs")
+def t_zoom(args):
+    s, region = scale(), [float(v) for v in args["region"]]
+    if len(region) != 4:
+        raise ValueError("region is [x0, y0, x1, y1], in pixels of the last screenshot")
+    x0, y0, x1, y1 = max(0.0, region[0]), max(0.0, region[1]), min(float(s["w"]), region[2]), min(float(s["h"]), region[3])
+    if x1 - x0 < 1 or y1 - y0 < 1:
+        raise ValueError("region is [x0, y0, x1, y1], in pixels of the last screenshot")
+    left, top, right, bottom = (round(v) for v in (x0 * s["x"], y0 * s["y"], x1 * s["x"], y1 * s["y"]))
+    size = ZOOM.larger(right - left, bottom - top)
+    jpeg = w.capture(left, top, right - left, bottom - top, *size, 0.85)
+    ZOOM.shown((left / s["x"], top / s["y"], right / s["x"], bottom / s["y"]), size)
+    return image(jpeg, f"Zoom of [{x0:g},{y0:g},{x1:g},{y1:g}], {size[0]}x{size[1]} px. To click something seen here, give its pixels in this "
+                       "image with in_zoom=true; without it, coordinates are those of the screenshot.")
 
 
-def _mouse(flags, x=0, y=0, data=0):
-    mi = MOUSEINPUT(dx=x, dy=y, mouseData=data, dwFlags=flags, time=0, dwExtraInfo=0)
-    inp = INPUT(type=INPUT_MOUSE)
-    inp._input.mi = mi
-    _send_input([inp])
+# ---------------------------------------------------------------- mouse ----
+def glide(x, y):
+    """Move the pointer to a place along the way, from where this agent last was: people can follow it."""
+    start = COORD.place or w.cursor()
+    far = math.hypot(x - start[0], y - start[1])
+    slide(start, (x, y), min(GLIDE, 0.08 + far / 3000) if far > 3 else 0)
 
 
-def _key_down(vk):
-    scan = user32.MapVirtualKeyW(vk, 0)  # MAPVK_VK_TO_VSC
-    ki = KEYBDINPUT(wVk=vk, wScan=scan, dwFlags=KEYEVENTF_SCANCODE, time=0, dwExtraInfo=0)
-    inp = INPUT(type=INPUT_KEYBOARD)
-    inp._input.ki = ki
-    _send_input([inp])
+def slide(a, b, seconds):
+    """Move the pointer from a to b, slowly at both ends."""
+    start = time.monotonic()
+    while time.monotonic() - start < seconds:
+        t = (time.monotonic() - start) / seconds
+        t = t * t * (3 - 2 * t)
+        point(round(a[0] + (b[0] - a[0]) * t), round(a[1] + (b[1] - a[1]) * t))
+        nap(1 / 60)
+    point(*b)
 
 
-def _key_up(vk):
-    scan = user32.MapVirtualKeyW(vk, 0)
-    ki = KEYBDINPUT(wVk=vk, wScan=scan, dwFlags=KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP, time=0, dwExtraInfo=0)
-    inp = INPUT(type=INPUT_KEYBOARD)
-    inp._input.ki = ki
-    _send_input([inp])
+def point(x, y):
+    w.move(x, y)
+    COORD.publish(x, y)
+
+
+def click_at(x, y, button="left", clicks=1, held=()):
+    glide(x, y)
+    nap(0.04)
+    try:
+        for vk in held:
+            w.key(vk, True)
+        for _ in range(clicks):
+            w.button(button, True)
+            time.sleep(0.02)
+            w.button(button, False)
+            nap(0.05)
+    finally:
+        for vk in reversed(held):
+            w.key(vk, False)
+
+
+def modifiers(names):
+    return [vk_of(m) for m in names or []]
 
 
 def t_click(args):
-    x = int(args["x"]); y = int(args["y"])
-    button = args.get("button", "left")
-    clicks = max(1, min(int(args.get("clicks", 1)), 3))
-    mods = args.get("modifiers") or []
-
-    sw, sh = _screen_size()
-    ax = int(x * 65535 / max(sw - 1, 1))
-    ay = int(y * 65535 / max(sh - 1, 1))
-
-    down = {"left": MOUSEEVENTF_LEFTDOWN, "right": MOUSEEVENTF_RIGHTDOWN,
-            "middle": MOUSEEVENTF_MIDDLEDOWN}[button]
-    up = {"left": MOUSEEVENTF_LEFTUP, "right": MOUSEEVENTF_RIGHTUP,
-          "middle": MOUSEEVENTF_MIDDLEUP}[button]
-
-    for m in mods:
-        vk = VK.get(str(m).lower())
-        if vk is not None:
-            _key_down(vk)
-
-    _mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, ax, ay)
-    time.sleep(0.02)
-    for _ in range(clicks):
-        _mouse(down | MOUSEEVENTF_ABSOLUTE, ax, ay)
-        time.sleep(0.01)
-        _mouse(up | MOUSEEVENTF_ABSOLUTE, ax, ay)
-        time.sleep(0.03)
-
-    for m in reversed(mods):
-        vk = VK.get(str(m).lower())
-        if vk is not None:
-            _key_up(vk)
-    return f"{button} click x{clicks} at ({x},{y})"
+    guard_self(on_screen(args["x"], args["y"]))
+    before = w.foreground()
+    click_at(*on_screen(args["x"], args["y"]), args.get("button", "left"), max(1, min(int(args.get("clicks", 1)), 3)), modifiers(args.get("modifiers")))
+    nap(0.15)
+    return f"Clicked at ({args['x']:g},{args['y']:g})." + note() + (names_hint() if w.foreground() != before else
+           " If it missed, do not aim again: use click_element with the visible name.")
 
 
 def t_move(args):
-    x = int(args["x"]); y = int(args["y"])
-    sw, sh = _screen_size()
-    ax = int(x * 65535 / max(sw - 1, 1))
-    ay = int(y * 65535 / max(sh - 1, 1))
-    _mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, ax, ay)
-    return f"moved to ({x},{y})"
+    glide(*on_screen(args["x"], args["y"]))
+    return f"Moved to ({args['x']:g},{args['y']:g})."
 
 
 def t_drag(args):
-    x0, y0 = int(args["from_x"]), int(args["from_y"])
-    x1, y1 = int(args["to_x"]), int(args["to_y"])
-    sw, sh = _screen_size()
-    ax0 = int(x0 * 65535 / max(sw - 1, 1)); ay0 = int(y0 * 65535 / max(sh - 1, 1))
-    ax1 = int(x1 * 65535 / max(sw - 1, 1)); ay1 = int(y1 * 65535 / max(sh - 1, 1))
-    _mouse(MOUSEEVENTF_LEFTDOWN | MOUSEEVENTF_ABSOLUTE, ax0, ay0)
-    time.sleep(0.03)
-    steps = max(8, int(max(abs(x1 - x0), abs(y1 - y0)) / 20))
-    dur = float(args.get("duration", 0.3))
-    for i in range(1, steps + 1):
-        t = i / steps
-        ax = int(ax0 + (ax1 - ax0) * t)
-        ay = int(ay0 + (ay1 - ay0) * t)
-        _mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, ax, ay)
-        time.sleep(dur / steps)
-    _mouse(MOUSEEVENTF_LEFTUP | MOUSEEVENTF_ABSOLUTE, ax1, ay1)
-    return f"dragged ({x0},{y0}) -> ({x1},{y1})"
+    a, b = on_screen(args["from_x"], args["from_y"]), on_screen(args["to_x"], args["to_y"])
+    guard_self(a)
+    button, held = args.get("button", "left"), modifiers(args.get("modifiers"))
+    glide(*a)
+    nap(0.06)
+    try:
+        for vk in held:
+            w.key(vk, True)
+        w.button(button, True)
+        nap(0.08)  # an application waits a little before it takes it for a drag
+        slide(a, b, max(0.2, min(5.0, float(args.get("duration", 0.4)))))
+        nap(0.08)
+    finally:
+        w.button(button, False)
+        for vk in reversed(held):
+            w.key(vk, False)
+    nap(0.1)
+    return "Dragged." + note()
 
 
 def t_scroll(args):
-    if "x" in args and "y" in args:
-        t_move({"x": args["x"], "y": args["y"]})
-        time.sleep(0.02)
-    amount = max(1, min(int(args.get("amount", 3)), 50))
-    direction = args.get("direction", "down")
-    if direction in ("up", "down"):
-        flags = MOUSEEVENTF_WHEEL
-        delta = 120 if direction == "up" else -120
-    else:
-        flags = MOUSEEVENTF_HWHEEL
-        delta = -120 if direction == "left" else 120
-    for _ in range(amount):
-        _mouse(flags, data=delta)
+    if args.get("x") is not None and args.get("y") is not None:
+        glide(*on_screen(args["x"], args["y"]))
+        nap(0.03)
+    guard_self(w.cursor())
+    way = args.get("direction") or "down"
+    if way not in ("up", "down", "left", "right"):
+        raise ValueError("direction must be up, down, left or right")
+    for _ in range(max(1, min(int(args.get("amount", 3)), 50))):
+        w.wheel(120 if way in ("up", "right") else -120, way in ("left", "right"))
+        nap(0.02)
+    nap(0.15)
+    return f"Scrolled {way}."
+
+
+def t_cursor_position(args):
+    return "Pointer at ({},{}) in screenshot pixels.".format(*in_image(*w.cursor()))
+
+
+# ------------------------------------------------------------- keyboard ----
+KEYS = {"return": 0x0D, "enter": 0x0D, "tab": 0x09, "esc": 0x1B, "escape": 0x1B, "space": 0x20, "backspace": 0x08, "delete": 0x2E, "del": 0x2E,
+        "insert": 0x2D, "ins": 0x2D, "home": 0x24, "end": 0x23, "pageup": 0x21, "page up": 0x21, "pgup": 0x21, "pagedown": 0x22, "page down": 0x22,
+        "pgdn": 0x22, "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27, "ctrl": 0x11, "control": 0x11, "shift": 0x10, "alt": 0x12, "option": 0x12,
+        "altgr": 0xA5, "win": 0x5B, "windows": 0x5B, "super": 0x5B, "meta": 0x5B, "cmd": 0x5B, "command": 0x5B, "menu": 0x5D, "apps": 0x5D,
+        "capslock": 0x14, "caps lock": 0x14, "numlock": 0x90, "scrolllock": 0x91, "print": 0x2C, "printscreen": 0x2C, "pause": 0x13,
+        "volumemute": 0xAD, "volumedown": 0xAE, "volumeup": 0xAF, "playpause": 0xB3}
+KEYS.update({f"f{i}": 0x6F + i for i in range(1, 25)})
+KEYS.update({f"numpad{i}": 0x60 + i for i in range(10)})
+MODIFIERS = (0x10, 0x11, 0x12, 0xA5, 0x5B)
+HOTKEYS = {"copy": "ctrl+c", "paste": "ctrl+v", "cut": "ctrl+x", "select all": "ctrl+a", "undo": "ctrl+z", "redo": "ctrl+y", "print": "ctrl+p",
+           "save": "ctrl+s", "save as": "ctrl+shift+s", "new": "ctrl+n", "open": "ctrl+o", "close": "ctrl+w", "close window": "alt+f4", "find": "ctrl+f",
+           "switch app": "alt+tab", "start menu": "win", "search": "win+s", "run": "win+r", "show desktop": "win+d", "explorer": "win+e",
+           "task manager": "ctrl+shift+esc", "screenshot selection": "win+shift+s"}
+
+
+def vk_of(name):
+    """Virtual key of a name or a character, on the keyboard layout in use."""
+    n = str(name).strip()
+    vk = KEYS.get(n.lower())
+    if vk is None and len(n) == 1:
+        vk = w.vk_of_char(n.lower())[0]
+    if vk is None:
+        raise ValueError(f"unknown key {name!r}")
+    return vk
+
+
+def combo(keys):
+    """(modifiers, key) of 'ctrl+shift+t'; '+' itself is a key: 'ctrl++'."""
+    parts = [p for p in keys.strip().lower().replace("++", "+plus").split("+") if p.strip()]
+    parts = ["+" if p == "plus" else p for p in parts]
+    if not parts:
+        raise ValueError("give a key, for example 'return' or 'ctrl+c'")
+    held, last = [vk_of(p) for p in parts[:-1]], parts[-1]
+    if any(vk not in MODIFIERS for vk in held):
+        raise ValueError(f"{keys!r}: only the last one may be an ordinary key")
+    if len(last) == 1 and last not in KEYS:
+        vk, level = w.vk_of_char(last)
+        if vk is None:
+            raise ValueError(f"the keyboard layout in use has no key for {last!r}: use type_text")
+        # ctrl+1 is the key of 1 even where 1 needs Shift; ctrl+? needs it
+        if not last.isalnum():
+            held += [m for bit, m in ((1, 0x10), (2, 0x11), (4, 0x12)) if level & bit and m not in held]
+        return held, vk
+    return held, vk_of(last)
+
+
+def press(held, vk):
+    down = []
+    try:
+        for m in held:
+            w.key(m, True)
+            down.append(m)
+            time.sleep(0.008)
+        w.key(vk, True)
         time.sleep(0.012)
-    return f"scrolled {direction} {amount}"
-
-
-def t_type(args):
-    text = args["text"]
-    delay = float(args.get("char_delay", 0.004))
-    for ch in text:
-        if ch == "\n":
-            _key_down(VK["return"]); _key_up(VK["return"])
-        elif ch == "\t":
-            _key_down(VK["tab"]); _key_up(VK["tab"])
-        else:
-            vk = user32.VkKeyScanW(ord(ch))
-            if vk == -1:
-                _key(0, ord(ch), KEYEVENTF_UNICODE)
-            else:
-                vk_code = vk & 0xFF
-                shift = (vk >> 8) & 1
-                if shift:
-                    _key_down(VK["shift"])
-                _key_down(vk_code)
-                _key_up(vk_code)
-                if shift:
-                    _key_up(VK["shift"])
-        time.sleep(delay)
-    return f"typed {len(text)} chars"
-
-
-def _key(vk, scan, flags):
-    ki = KEYBDINPUT(wVk=vk, wScan=scan, dwFlags=flags, time=0, dwExtraInfo=0)
-    inp = INPUT(type=INPUT_KEYBOARD)
-    inp._input.ki = ki
-    _send_input([inp])
+        w.key(vk, False)
+    finally:
+        for m in reversed(down):
+            w.key(m, False)
 
 
 def t_key(args):
-    combo = args["keys"].strip()
-    repeat = max(1, min(int(args.get("repeat", 1)), 100))
-    parts = [p.strip() for p in combo.replace(" ", "").split("+")]
-    if combo.endswith("++"):
-        parts = parts[:-2] + ["+"]
-    mods = []
-    for p in parts[:-1]:
-        vk = VK.get(p.lower())
-        if vk is None:
-            raise ValueError(f"unknown modifier {p!r}")
-        mods.append(vk)
-    last = parts[-1]
-    vk = VK.get(last.lower())
-    if vk is None and len(last) == 1:
-        vk = user32.VkKeyScanW(ord(last)) & 0xFF
-    if vk is None:
-        raise ValueError(f"unknown key {last!r}")
-    for _ in range(repeat):
-        for m in mods:
-            _key_down(m)
-        _key_down(vk)
-        _key_up(vk)
-        for m in reversed(mods):
-            _key_up(m)
-        time.sleep(0.015)
-    return f"pressed {combo} x{repeat}"
+    held, vk = combo(args.get("keys") or args.get("key") or "")
+    if not (vk == 0x5B or 0x5B in held or (0x12 in held and vk == 0x09)):  # these go to Windows, not to the window
+        guard_self()
+        arrive()
+    for _ in range(max(1, min(int(args.get("repeat", 1)), 100))):
+        press(held, vk)
+        nap(0.02)
+    nap(0.15)
+    arrive()
+    return "Pressed." + note()
 
 
-# ---------------------------------------------------------------- apps -----
-def t_frontmost_app(args):
-    hwnd = user32.GetForegroundWindow()
-    if not hwnd:
-        return "unknown"
-    length = user32.GetWindowTextLengthW(hwnd)
-    title = ctypes.create_unicode_buffer(length + 1)
-    user32.GetWindowTextW(hwnd, title, length + 1)
-    pid = DWORD()
-    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-    return f"{title.value} (pid {pid.value})"
+def t_hotkey(args):
+    name, keys = args.get("name") or "", (args.get("keys") or "").strip()
+    if name:
+        keys = HOTKEYS.get(norm(name))
+        if not keys:
+            raise ValueError(f"unknown hotkey {name!r}. Known: " + ", ".join(sorted(HOTKEYS)))
+    if not keys:
+        raise ValueError("give 'name' (e.g. 'copy') or 'keys' (e.g. 'ctrl+c')")
+    return t_key({"keys": keys, "repeat": args.get("repeat", 1)})
 
 
-def _enum_windows_callback(hwnd, lParam):
-    windows = ctypes.cast(lParam, ctypes.POINTER(ctypes.py_object)).contents.value
-    if user32.IsWindowVisible(hwnd):
-        length = user32.GetWindowTextLengthW(hwnd)
-        if length > 0:
-            title = ctypes.create_unicode_buffer(length + 1)
-            user32.GetWindowTextW(hwnd, title, length + 1)
-            cls = ctypes.create_unicode_buffer(256)
-            user32.GetClassNameW(hwnd, cls, 256)
-            windows.append({"hwnd": hwnd, "title": title.value, "class": cls.value})
-    return True
+def arrive():
+    """Bring the cursor of the agent to where the next letter goes, when Windows can tell."""
+    if not COORD.drawing():
+        return
+    at = w.caret()
+    if at:
+        COORD.glide(*at)
+
+
+def t_type(args):
+    guard_self()
+    text = args["text"].replace("\r\n", "\n")
+    pause = max(0.0, min(float(args.get("char_delay", 0.006)), 1.0))
+    front, drawn = w.foreground(), COORD.drawing()
+    seen = field_text()
+    arrive()
+    look = time.monotonic() + 0.12
+    for n, c in enumerate(text):
+        if w.foreground() != front:
+            now = w.foreground()
+            if front and now and w.root_owner(now) != w.root_owner(front):  # a list of proposals under a field is fine
+                raise RuntimeError(f"{line(w.window(now))} came in front while writing: stopped after {n} of {len(text)} characters. "
+                                   "Look at the screen before going on")
+        if c == "\n":
+            press((), 0x0D)
+        elif c == "\t":
+            press((), 0x09)
+        else:
+            w.character(c)
+        nap(pause)
+        if drawn and time.monotonic() >= look:  # a fifth of the time at most
+            began = time.monotonic()
+            at = w.caret()
+            if at:
+                COORD.publish(*at)
+            look = time.monotonic() + max(0.12, 4 * (time.monotonic() - began))
+    nap(0.06)
+    said = "" if text.endswith("\n") else check(text, seen)
+    arrive()
+    return f"Typed {len(text)} characters." + said + note()
+
+
+def field_text():
+    """What the field in use holds, or None if it does not tell."""
+    try:
+        return w.UI.field_text()
+    except OSError:
+        return None
+
+
+def check(text, before):
+    """Did the field get what was typed? A word for the assistant if not."""
+    last = text.replace("\t", " ").rsplit("\n", 1)[-1][-60:]
+    if before is None or not last:
+        return ""
+    flat = lambda v: " ".join((v or "").replace("\u00a0", " ").split())
+    for _ in range(8):  # the application may be a little late
+        now = field_text()
+        if now is None or flat(last) in flat(now):
+            return ""
+        nap(0.06)
+    return f" Check it: the field does not show {last!r}."
+
+
+# -------------------------------------------------------------- windows ----
+def is_self(win):
+    """The assistant's own window: acting there could answer its questions in place of the user."""
+    return bool(win) and win["exe"].lower() == "claude.exe" and not os.environ.get("BOLOKONI_ALLOW_SELF")
+
+
+def line(win):
+    return f"{win['app']} - {win['title']}" if win else "unknown"
+
+
+def note():
+    global _target
+    win = w.window(w.foreground())
+    if win and not is_self(win):
+        _target = win["hwnd"]
+    return f" Active window: {line(win)}."
+
+
+def guard_self(at=None):
+    """Never act in the assistant's own window: go back to the window in use, or refuse. Nor where Windows would drop our input."""
+    hwnd = w.window_at(*at) if at else w.foreground()
+    if is_self(w.window(hwnd)):
+        if at:
+            raise RuntimeError("this place is in the window of the assistant itself. Bring another window forward first (window, action focus)")
+        if not (_target and w.exists(_target) and w.bring_forward(_target)):
+            raise RuntimeError("the window in front is the assistant's own. Bring another one forward first (window, action focus)")
+        hwnd = _target
+    reachable(hwnd)
+
+
+def reachable(hwnd):
+    if w.out_of_reach(hwnd):
+        raise RuntimeError(f"{line(w.window(hwnd))} was started as administrator, and Bolokoni was not: Windows does not let it act there. "
+                           "Ask the user to do this step, or to start the assistant as administrator")
+
+
+def find_windows(want):
+    rows, q = w.windows(), norm(want)
+    exact = [r for r in rows if q in (norm(r["app"]), norm(r["title"]), norm(line(r)))]
+    part = [r for r in rows if q in norm(r["app"]) or q in norm(r["title"])]
+    return exact or part or [r for r in rows if q.replace(" ", "") in (r["exe"].lower(), r["exe"].lower().removesuffix(".exe"))]
 
 
 def t_list_windows(args):
-    windows = []
-    proc = _WNDENUMPROC(_enum_windows_callback)
-    user32.EnumWindows(
-        proc, ctypes.cast(ctypes.pointer(ctypes.py_object(windows)), LPARAM)
-    )
-    lines = [f"{w['title']} ({w['class']})" for w in windows]
-    return "\n".join(lines) or "no window is open"
+    front = w.root_owner(w.foreground())
+    return "\n".join(("* " if w.root_owner(r["hwnd"]) == front else "  ") + line(r) + (" (minimized)" if r["min"] else "") for r in w.windows()) or "No window is open."
+
+
+WINDOW_ACTIONS = ("focus", "close", "minimize", "maximize", "restore", "left", "right")
+
+
+def t_window(args):
+    act, want = norm(args.get("action") or "focus"), args.get("window") or args.get("app") or args.get("name") or ""
+    if act not in WINDOW_ACTIONS:
+        raise ValueError("action must be " + ", ".join(WINDOW_ACTIONS))
+    if not norm(want):
+        raise ValueError("give the window title or application name in 'window' (see list_windows)")
+    hits = find_windows(want)
+    if not hits:
+        raise ValueError(f"no window matches {want!r}. Open windows: " + "; ".join(map(line, w.windows())))
+    if act == "close" and len(hits) > 1:
+        raise ValueError("several windows match, give the exact title: " + "; ".join(map(line, hits)))
+    if act == "restore":
+        hits.sort(key=lambda r: not r["min"])
+    win = hits[0]
+    if act != "focus" and is_self(win):
+        raise ValueError("the window of the assistant itself cannot be changed with this tool")
+    if act == "close":
+        if w.close(win["hwnd"]):
+            return "Closed." + note()
+        w.bring_forward(win["hwnd"])
+        return "Asked to close, but the window is still there: it may be asking for confirmation. Look before going on." + note()
+    if act == "minimize":
+        w.show(win["hwnd"], act)
+        nap(0.3)
+        return "Done." + note()
+    if act != "focus":
+        w.show(win["hwnd"], act)
+    if not w.bring_forward(win["hwnd"]):
+        raise RuntimeError(f"Windows did not let {line(win)} come forward")
+    nap(0.15)
+    return "Done." + note() + (names_hint() if act == "focus" else "")
+
+
+def t_frontmost_app(args):
+    return line(w.window(w.foreground()))
+
+
+def t_list_apps(args):
+    return "\n".join(sorted({r["app"] for r in w.windows()})) or "No application has a window."
 
 
 def t_open_application(args):
-    name = args["name"]
-    wait = float(args.get("wait", 0.5))
-    hinst = shell32.ShellExecuteW(None, "open", name, None, None, SW_SHOW)
-    if int(hinst) <= 32:
-        raise ValueError(f"cannot open {name!r}")
-    time.sleep(max(0.0, min(wait, 10.0)))
-    return f"opened {name}."
+    name = str(args.get("name") or "").strip()
+    if not name:
+        raise ValueError("give the application name in 'name'")
+    before = {r["hwnd"] for r in w.windows()}
+    if any(c in name for c in "\\/:") and not (os.path.isfile(name) and name.lower().endswith((".exe", ".lnk", ".msc"))):
+        raise ValueError("give the name of an application, as in the Start menu, or the path of a program. For a web address use open_url")
+    q, apps = norm(name), w.applications()
+    hits = [a for a in apps if norm(a[0]) == q] or [a for a in apps if norm(a[0]).startswith(q)] or [a for a in apps if q in norm(a[0])]
+    if len({norm(a[0]) for a in hits}) > 1:
+        raise ValueError("several applications match, be more precise: " + "; ".join(a[0] for a in hits[:12]))
+    title, target = hits[0] if hits else (name, name)
+    if not hits:  # not in the Start menu: a window already open, or a program by its file name
+        open_now = find_windows(name)
+        if open_now and w.bring_forward(open_now[0]["hwnd"]):
+            return f"{line(open_now[0])} was open: it is in front now." + note() + names_hint()
+    if not w.launch(target):
+        raise ValueError(f"no application matches {name!r}")
+    end, came = time.monotonic() + max(1.0, min(float(args.get("wait") or 15), 60.0)), None
+    while time.monotonic() < end:
+        nap(0.15)
+        fresh = [r for r in w.windows() if r["hwnd"] not in before and not is_self(r)]
+        if fresh:
+            came = came or time.monotonic()
+            if w.foreground() in [r["hwnd"] for r in fresh] or time.monotonic() - came > 0.8 and w.bring_forward(fresh[0]["hwnd"]):
+                nap(0.3)
+                return f"Launched {title}." + note() + names_hint()
+        elif time.monotonic() > end - 9:  # an application with a single window shows it again
+            mine = [r for r in find_windows(title) or find_windows(name) if not is_self(r)]
+            if mine and w.bring_forward(mine[0]["hwnd"]):
+                return f"{line(mine[0])} was open: it is in front now." + note() + names_hint()
+    return f"Launched {title}, but no window was seen yet. Use wait_for or screenshot." + note()
 
 
-def t_wait(args):
-    s = max(0.0, min(float(args.get("seconds", 1)), 10.0))
-    time.sleep(s)
-    return f"waited {s}s"
+def t_open_url(args):
+    url = args["url"].strip()
+    if not url.lower().startswith(("http://", "https://")):
+        raise ValueError("only http and https addresses")
+    if not w.launch(url):
+        raise RuntimeError("no browser opened this address")
+    nap(1.0)
+    return f"Opened {url}." + note()
 
 
-# ------------------------------------------------------------- clipboard --
-def t_clipboard_read(args):
-    if not user32.OpenClipboard(None):
-        return ""
+# ------------------------------------------------------------- elements ----
+WEAK = frozenset({"text", "group", "image", "panel", "list", "table", "tree", "window", "title bar", "tool bar", "menu bar", "menu", "status bar",
+                  "header", "tabs", "element", "document"})
+
+
+def scope(app):
+    """(window, handles to look in, name of the place). Menus and lists that are open come first."""
+    want = norm(app)
+    if want in ("desktop", "taskbar", "dock", "bureau", "barre des taches"):
+        return None, w.shell_windows(), "the desktop"
+    if want:
+        hits = find_windows(app)
+        if not hits:
+            raise ValueError(f"no window matches {app!r}. Open windows: " + "; ".join(map(line, w.windows())))
+        win = hits[0]
+    else:
+        win = w.window(w.foreground())
+        if is_self(win):
+            win = w.window(_target) if _target and w.exists(_target) else None
+        if not win:
+            raise RuntimeError("no application window is in front. Give 'app' (see list_windows), or app='desktop' for the taskbar")
+    return win, places(win["hwnd"]), win["app"]
+
+
+def places(hwnd):
+    """Where to look for the elements of a window: its open menus and lists, then the question it asks, or itself."""
+    hwnd = w.in_use(hwnd)
+    return w.popups(hwnd) + [hwnd]
+
+
+def elements(handles):
+    out = []
+    for h in handles:
+        out += w.UI.elements(h)
+    return out
+
+
+def labels(found):
+    """One line for each thing, without the texts that only repeat the name of a button."""
+    known, lines = {norm(e.name) for e in found if e.role not in WEAK}, []
+    for e in found:
+        if e.role in WEAK:
+            if norm(e.name) in known:
+                continue
+            known.add(norm(e.name))
+        s = e.describe() + (" (out of view)" if e.away else "")
+        if s not in lines:
+            lines.append(s)
+    return lines
+
+
+def t_find_elements(args):
+    found = [e for _r, e in match_elements(elements(scope(args.get("app") or "")[1]), args.get("name") or "", args.get("role") or "")]
+    seen = [e for e in found if not e.away]
+    lines = labels(seen or found if args.get("name") else seen)
+    if not lines:
+        return "No matching element. The application may not describe its interface: use screenshot instead."
+    return "\n".join(lines[:100]) + (f"\n... {len(lines) - 100} more, narrow with name or role" if len(lines) > 100 else "")
+
+
+def names_hint():
+    """What can be clicked by name in the window in front, to save a look at the screen."""
     try:
-        handle = user32.GetClipboardData(CF_UNICODETEXT)
-        if not handle:
+        win = w.window(w.foreground())
+        if not win or is_self(win):
             return ""
-        locked = kernel32.GlobalLock(handle)
-        if not locked:
-            return ""
-        try:
-            size = kernel32.GlobalSize(handle)
-            return ctypes.string_at(locked, size).decode("utf-16-le", "replace")
-        finally:
-            kernel32.GlobalUnlock(handle)
-    finally:
-        user32.CloseClipboard()
+        names = [e.name for e in w.UI.elements(w.in_use(win["hwnd"])) if e.role not in WEAK and e.enabled and not e.away and len(e.name) < 40 and e.name != "unnamed field"]
+    except (OSError, RuntimeError, ValueError):
+        return ""
+    names = list(dict.fromkeys(names))
+    return "\nclick_element can click these by name: " + " | ".join(names[:40]) + (" | ..." if len(names) > 40 else "") if names else ""
+
+
+def pick(found, name):
+    """The one element meant by a name, among [(rank, element)]."""
+    best = found[0][0]
+    hits = [e for r, e in found if r == best]
+    hits = [e for e in hits if e.role not in WEAK] or hits
+    hits = [e for e in hits if not e.away] or hits
+    if best > 0 and len({e.describe() for e in hits}) > 1:
+        raise ValueError(f"several elements match {name!r}, be more precise: " + "; ".join(dict.fromkeys(e.describe() for e in hits[:12])))
+    return next((e for e in hits if e.enabled and e.box), hits[0])
+
+
+def aim(e, handles):
+    """A point of e that really is e: not hidden by a window, a bar or a neighbour."""
+    if e.away:
+        w.UI.scroll_to(e)
+        nap(0.25)
+    for attempt in range(6):  # a window sliding in, or a menu opening, is over in a second
+        points = w.UI.points(e)
+        if not points:
+            raise RuntimeError(f"{e.describe()} is out of view: scroll to it first")
+        cover = None
+        for x, y in points:
+            under = w.window_at(x, y)
+            if under not in handles and w.root_owner(under) not in [w.root_owner(h) for h in handles]:
+                cover = line(w.window(under))
+                continue
+            if w.UI.is_at(e, x, y):
+                return x, y
+        nap(0.2)
+    if cover:
+        raise RuntimeError(f"{cover} covers {e.describe()}: move or close it, or take a screenshot")
+    return points[0]  # the application does not say what is where
+
+
+def t_click_element(args):
+    name = args.get("name") or args.get("selector") or ""
+    if not norm(name):
+        raise ValueError('give the visible name, for example {"name": "Downloads"}')
+    role, double = args.get("role") or "", bool(args.get("double"))
+    win, handles, where = scope(args.get("app") or "")
+    if is_self(win):
+        raise ValueError("the application that runs the assistant cannot be operated with this tool")
+    before = w.foreground()
+    if win and not w.bring_forward(win["hwnd"]):
+        raise RuntimeError(f"Windows did not let {where} come forward")
+    if win:
+        reachable(win["hwnd"])
+        handles = places(win["hwnd"])
+    found = match_elements(elements(handles), name, role)
+    path = [p.strip() for p in name.split(">") if p.strip()]
+    if len(path) > 1 and (not found or found[0][0] > 0):
+        return choose(path, win, where)
+    if not found:
+        raise ValueError(f"no element named {name!r} in {where}. Use find_elements to see the names, or screenshot. "
+                         "An item of a closed menu is chosen with its path: \"File > Save As...\"")
+    e = pick(found, name)
+    if not e.enabled:
+        raise RuntimeError(f"{e.describe()} is greyed out: it cannot be clicked now")
+    click_at(*aim(e, handles), clicks=2 if double else 1)
+    nap(0.35)
+    more = "" if double or e.role not in ("list item", "tree item", "table row") or w.foreground() != before else \
+        " A single click may only select it: use double=true to open it."
+    return f"Clicked {e.describe()} in {where}." + note() + more + (names_hint() if w.foreground() != before else "")
+
+
+def choose(path, win, where):
+    """An item of a menu by its path, opening each menu on the way."""
+    done = []
+    for n, name in enumerate(path):
+        end = time.monotonic() + 2.5
+        while True:
+            handles = places(win["hwnd"]) if win else w.shell_windows()
+            items = elements(handles if not n else handles[:-1] or handles)
+            found = [(r, e) for r, e in match_elements(items, name.rstrip(". \u2026")) if r < 2 and not e.away]
+            found = [(r, e) for r, e in found if "menu item" in e.role] or found
+            if found:
+                break
+            if time.monotonic() > end:
+                if done:
+                    press((), 0x1B)
+                raise ValueError(f"no {name!r} in " + (" > ".join(done) if done else where) + ". Use find_elements once the menu is open")
+            nap(0.1)
+        e = pick(found, name)
+        if not e.enabled:
+            for _ in done:
+                press((), 0x1B)
+            raise RuntimeError(f"{' > '.join(done + [e.name])} is greyed out")
+        click_at(*aim(e, handles))
+        done.append(e.name)
+        nap(0.25)
+    nap(0.2)
+    return f"Chose {' > '.join(done)} in {where}." + note()
+
+
+def t_wait_for(args):
+    name, win = args.get("name") or "", args.get("window") or ""
+    if not norm(name) and not norm(win):
+        raise ValueError("give 'name' (an element) or 'window' (a window title or application)")
+    gone, limit, start = bool(args.get("gone")), max(1.0, min(60.0, float(args.get("timeout", 15)))), time.monotonic()
+    while True:
+        if win:
+            hits = [line(r) for r in find_windows(win)]
+        else:
+            try:
+                hits = [e.describe() for _r, e in match_elements(elements(scope(args.get("app") or "")[1]), name, args.get("role") or "") if not e.away]
+            except (RuntimeError, ValueError, OSError):
+                hits = []
+        took = time.monotonic() - start
+        if bool(hits) != gone:
+            return f"{'Gone' if gone else 'Found: ' + '; '.join(dict.fromkeys(hits[:5]))} after {took:.1f} s." + note()
+        if took > limit:
+            raise RuntimeError(f"still {'there' if gone else 'not there'} after {limit:g} s: {win or name}")
+        nap(0.2)
+
+
+# ---------------------------------------------------------------- other ----
+def t_wait(args):
+    nap(max(0.0, min(float(args.get("seconds", 1)), 10.0)))
+    return "Done."
+
+
+def t_clipboard_read(args):
+    return w.clipboard_get()
 
 
 def t_clipboard_write(args):
-    text = args["text"]
-    if not user32.OpenClipboard(None):
-        raise RuntimeError("Cannot open clipboard")
-    try:
-        user32.EmptyClipboard()
-        encoded = text.encode("utf-16-le") + b"\0\0"
-        handle = kernel32.GlobalAlloc(0x0042, len(encoded))  # GMEM_MOVEABLE | ZEROINIT
-        if not handle:
-            raise RuntimeError("GlobalAlloc failed")
-        locked = kernel32.GlobalLock(handle)
-        try:
-            ctypes.memmove(locked, encoded, len(encoded))
-        finally:
-            kernel32.GlobalUnlock(handle)
-        user32.SetClipboardData(CF_UNICODETEXT, handle)
-    finally:
-        user32.CloseClipboard()
-    return "clipboard set"
+    w.clipboard_set(args["text"])
+    return "Clipboard set."
 
 
-# --------------------------------------------------------------- status -----
 def t_status(args):
-    w, h = _screen_size()
-    return json.dumps({
-        "platform": "win32",
-        "accessibility": True,   # Windows UI Automation is available by default
-        "screen_recording": True,
-        "screen_locked": False,
-        "screen_points": [w, h],
-        "version": SERVER_VERSION,
-    })
+    sw, sh = w.screen_size()
+    return json.dumps({"platform": "win32", "accessibility": True, "screen_recording": True, "screen_locked": w.locked(),
+                       "administrator": w.elevated(), "screen": [sw, sh], "scale": w.display_scale(), "version": SERVER_VERSION})
+
+
+def t_batch(args):
+    out, done, actions = [], 0, args.get("actions") or []
+    if not isinstance(actions, list) or not actions:
+        raise ValueError("'actions' is a list of steps, for example [{\"action\": \"key\", \"keys\": \"ctrl+s\"}]")
+    if len(actions) > 50:
+        raise ValueError("at most 50 actions per batch")
+    for i, step in enumerate(actions):
+        step = dict(step)
+        name = step.pop("action", None)
+        if name not in TOOLS or name in ("batch", "run_sequence"):
+            out.append({"type": "text", "text": f"step {i + 1}: unknown action {name!r}; stopped"})
+            break
+        try:
+            res = _call(name, step)
+        except Exception as e:  # noqa: BLE001: said to the assistant, which decides
+            out.append({"type": "text", "text": f"step {i + 1} ({name}) failed: {e}; stopped"})
+            break
+        done += 1
+        out += [{**c, "text": f"{i + 1}. {c['text']}"} if c["type"] == "text" else c for c in res]
+        nap(float(args.get("pause", 0.05)))
+    if args.get("screenshot", True) and done == len(actions):
+        nap(float(args.get("settle", SETTLE)))
+        out += t_screenshot({})
+    return out
 
 
 def t_run_sequence(args):
-    """Execute a sequence of desktop actions with intelligence between steps.
-
-    Each step: {
-        "action": <tool name>,                    # required
-        "args": {…},                              # tool arguments
-        "wait_for": {"name":…, "role":…, "app":…, "timeout": sec},
-        "if_element": {"name":…, "role":…, "app":…, "timeout": sec},
-        "repeat": N,                              # repeat this step N times
-        "pause": sec,                             # wait after the step
-        "screenshot_after": true,                 # screenshot after the step
-        "on_error": "stop" | "continue",          # default: stop
-    }
-    """
     sequence = args.get("sequence")
     if not isinstance(sequence, list) or not sequence:
         raise ValueError("'sequence' must be a non-empty list of steps")
     if len(sequence) > 50:
         raise ValueError("50 steps at most.")
-
-    def executor(name, tool_args):
-        # _call raises on error and returns the content list directly.
-        return _call(name, tool_args)
-
-    eng = SequenceEngine(executor)
-    results = eng.run(sequence)
+    eng = SequenceEngine(_call)
     out = []
-    for r in results:
-        if r.skipped:
-            out.append({"type": "text", "text": f"{r.index}. [skipped] {r.action}"})
-        elif r.ok:
-            out.append({"type": "text", "text": f"{r.index}. [ok] {r.action}"})
-        else:
-            out.append({"type": "text", "text": f"{r.index}. [fail] {r.action}: {r.error}"})
-    out.append({"type": "text", "text": eng.summary()})
-    return out
+    for r in eng.run(sequence):
+        state = "[skipped]" if r.skipped else "[ok]" if r.ok else "[fail]"
+        out.append({"type": "text", "text": f"{r.index}. {state} {r.action}" + (f": {r.error}" if not r.ok and not r.skipped else "")})
+    return out + [{"type": "text", "text": eng.summary()}]
 
 
-# --------------------------------------------------------------- tools -----
-_S = {"type": "string"}
-N = {"type": "number"}
-I = {"type": "integer"}
-B = {"type": "boolean"}
-MODS = {"type": "array", "items": {"type": "string"}}
+# ---------------------------------------------------------------- tools ----
+_S, N, I, B = {"type": "string"}, {"type": "number"}, {"type": "integer"}, {"type": "boolean"}
+XY = {"x": N, "y": N}
+MODS = {"type": "array", "items": {"type": "string", "enum": ["ctrl", "shift", "alt", "win"]}}
+AFTER = {"screenshot_after": {"type": "boolean", "description": "Return a fresh screenshot after the action"},
+         "settle": {"type": "number", "description": f"Seconds to wait before that screenshot, default {SETTLE}"}}
+IMAGE = {"max_width": {"type": "integer", "description": f"Max width, default {MAX_WIDTH}"},
+         "quality": {"type": "number", "description": f"JPEG quality 0-1, default {JPEG_QUALITY}"}}
 
-AFTER = {
-    "screenshot_after": {"type": "boolean", "description": "Return a fresh screenshot after the action"},
-    "settle": {"type": "number", "description": "Seconds to wait before that screenshot"},
-}
-
-NOT_YET = "not yet implemented on the Windows backend."
-
+# (function, description, properties, required, read_only, screenshot_after)
 TOOLS = {
-    "screenshot": (t_screenshot, "Capture the primary screen as a BMP image (base64). Windows backend: first iteration.",
-                   {}, [], True, False),
-    "inspect": (t_inspect, "Screenshot of the primary screen (BMP). Element listing (find_elements) is not yet ported to Windows.",
-                {}, [], True, False),
-    "click": (t_click, "Click at (x,y) screen pixels.",
-              {"x": N, "y": N, "button": {"type": "string", "enum": ["left", "right", "middle"]},
-               "clicks": I, "modifiers": MODS}, ["x", "y"], False, True),
-    "move_mouse": (t_move, "Move the pointer to (x,y) screen pixels.", {"x": N, "y": N}, ["x", "y"], False, True),
-    "drag": (t_drag, "Drag from one point to another (screen pixels).",
-             {"from_x": N, "from_y": N, "to_x": N, "to_y": N,
-              "button": {"type": "string", "enum": ["left", "right"]},
-              "modifiers": MODS, "duration": N},
+    "screenshot": (t_screenshot, "Capture the main screen (JPEG). Later x/y coordinates refer to its pixels. The cursor is drawn as a red dot. "
+                                 "Set highlight=true to draw red boxes around the clickable elements of the window in front.",
+                   {**IMAGE, "highlight": B}, [], False, False),
+    "inspect": (t_inspect, "Screenshot plus the list of the elements of the window in front, in a single call.", IMAGE, [], True, False),
+    "zoom": (t_zoom, "Enlarged view of a region [x0,y0,x1,y1] of the last screenshot, to read small text, or to aim exactly at something "
+                     "without a name: click it then with in_zoom=true.",
+             {"region": {"type": "array", "items": N, "minItems": 4, "maxItems": 4}}, ["region"], False, False),
+    "click": (t_click, "Click at (x,y) screenshot pixels.",
+              {**XY, "button": {"type": "string", "enum": ["left", "right", "middle"]}, "clicks": {"type": "integer", "enum": [1, 2, 3]}, "modifiers": MODS},
+              ["x", "y"], False, True),
+    "move_mouse": (t_move, "Move the pointer to (x,y) screenshot pixels (hover).", XY, ["x", "y"], False, True),
+    "drag": (t_drag, "Drag from one point to another (screenshot pixels).",
+             {"from_x": N, "from_y": N, "to_x": N, "to_y": N, "button": {"type": "string", "enum": ["left", "right", "middle"]}, "modifiers": MODS, "duration": N},
              ["from_x", "from_y", "to_x", "to_y"], False, True),
-    "scroll": (t_scroll, "Scroll up/down/left/right.",
-               {"x": N, "y": N, "direction": {"type": "string", "enum": ["up", "down", "left", "right"]},
-                "amount": I}, [], False, True),
-    "type_text": (t_type, "Type text into the focused field.",
+    "scroll": (t_scroll, "Scroll, optionally after moving the pointer to (x,y).",
+               {**XY, "direction": {"type": "string", "enum": ["up", "down", "left", "right"]},
+                "amount": {"type": "integer", "description": "Notches of the wheel, default 3"}}, ["direction"], False, True),
+    "type_text": (t_type, "Type text into the focused field (any Unicode; \\n presses Enter, \\t Tab).",
                   {"text": _S, "char_delay": N}, ["text"], False, True),
-    "key": (t_key, "Press a key or combo: 'return', 'esc', 'tab', 'ctrl+c', 'f5'...",
+    "key": (t_key, "Press a key or combo: 'return', 'esc', 'tab', 'ctrl+c', 'ctrl+shift+t', 'win+r', 'f5', 'up'... Letters follow the keyboard layout in use.",
             {"keys": _S, "repeat": I}, ["keys"], False, True),
-    "cursor_position": (lambda a: "cursor_position: " + NOT_YET, "Not available on Windows yet.", {}, [], True, False),
-    "open_application": (t_open_application, "Open or focus an application by name.", {"name": _S}, ["name"], False, True),
-    "open_url": (lambda a: subprocess.run(["cmd", "/c", "start", a["url"]], check=True).returncode or f"opened {a['url']}",
-                 "Open a web address in the default browser.", {"url": _S}, ["url"], False, True),
-    "find_elements": (lambda a: "find_elements: " + NOT_YET, "Not available on Windows yet.", {}, [], True, False),
-    "click_element": (lambda a: "click_element: " + NOT_YET, "Not available on Windows yet.", {}, [], False, True),
-    "wait_for": (lambda a: "wait_for: " + NOT_YET, "Not available on Windows yet.", {}, [], True, True),
-    "list_windows": (t_list_windows, "List open windows as text.", {}, [], True, False),
-    "window": (lambda a: "window actions: " + NOT_YET, "Not available on Windows yet.", {}, [], False, True),
-    "frontmost_app": (t_frontmost_app, "Name and PID of the foreground window.", {}, [], True, False),
-    "list_apps": (lambda a: "list_apps: " + NOT_YET, "Not available on Windows yet.", {}, [], True, False),
+    "hotkey": (t_hotkey, "Press a named hotkey or a custom combo. Known names: " + ", ".join(sorted(HOTKEYS)) + ".",
+               {"name": _S, "keys": _S, "repeat": I}, [], False, True),
+    "cursor_position": (t_cursor_position, "Current pointer position in screenshot pixels.", {}, [], True, False),
+    "open_application": (t_open_application, "Open an application by the name it has in the Start menu, or a program such as 'notepad'.",
+                         {"name": _S, "wait": N}, ["name"], False, True),
+    "open_url": (t_open_url, "Open an http(s) address in the default browser.", {"url": _S}, ["url"], False, True),
+    "find_elements": (t_find_elements, "List the buttons, fields, menus and texts of the window in front, as text. Filter by name or role. "
+                                       "app: another application, or 'desktop' for the taskbar and the icons. Faster than a screenshot.",
+                      {"name": _S, "role": _S, "app": _S}, [], True, False),
+    "click_element": (t_click_element, "Click a button, menu, link, file or field by its visible name, e.g. {\"name\": \"Downloads\"}. First choice for every "
+                                       "click: it finds the exact position itself. An item of a closed menu is chosen by its path: \"File > Save As...\". "
+                                       "Names are in the language of the interface. double=true opens files.",
+                      {"name": _S, "role": _S, "app": _S, "double": B}, ["name"], False, True),
+    "wait_for": (t_wait_for, "Wait until an element (name) or a window (window) appears, or disappears with gone=true. timeout in seconds, 60 at most.",
+                 {"name": _S, "window": _S, "role": _S, "app": _S, "gone": B, "timeout": N}, [], True, True),
+    "list_windows": (t_list_windows, "List open windows; * marks the one in use.", {}, [], True, False),
+    "window": (t_window, "Act on an open window, given by its title or application name: focus, close, minimize, maximize, left or right "
+                         "(half of the screen), restore.",
+               {"window": _S, "action": {"type": "string", "enum": list(WINDOW_ACTIONS)}}, ["window"], False, True),
+    "frontmost_app": (t_frontmost_app, "Application and title of the window in front.", {}, [], True, False),
+    "list_apps": (t_list_apps, "Names of the applications that have a window.", {}, [], True, False),
     "wait": (t_wait, "Wait up to 10 seconds.", {"seconds": N}, [], True, True),
     "clipboard_read": (t_clipboard_read, "Read the clipboard text.", {}, [], True, False),
     "clipboard_write": (t_clipboard_write, "Set the clipboard text.", {"text": _S}, ["text"], False, False),
-    "check_permissions": (t_status, "Check session state (Windows reports permissions as available).", {}, [], True, False),
-    "status": (t_status, "Session state: platform, screen size, server version.", {}, [], True, False),
-    "batch": (lambda a: "batch: " + NOT_YET, "Not available on Windows yet.", {}, [], False, True),
-    "run_sequence": (t_run_sequence, "Execute a sequence of desktop actions with intelligence between steps: "
-                                     "wait for elements before acting, skip missing ones, repeat, pause, "
-                                     "and screenshot after each step. Each step is "
-                                     "{\"action\": <tool>, \"args\": {...}, \"wait_for\": {...}, "
-                                     "\"if_element\": {...}, \"repeat\": N, \"pause\": sec, "
-                                     "\"screenshot_after\": bool, \"on_error\": \"stop\"|\"continue\"}.",
+    "check_permissions": (t_status, "Same as status: Windows asks for no permission.", {}, [], True, False),
+    "status": (t_status, "Session state: platform, screen size and scale, locked or not, server version.", {}, [], True, False),
+    "batch": (t_batch, "Run several actions in ONE call, then return a screenshot (default). Each item is {\"action\": <tool name>, ...its arguments}, e.g. "
+                       "[{\"action\":\"click_element\",\"name\":\"Search\"},{\"action\":\"type_text\",\"text\":\"hi\\n\"}]. Stops at the first failing step. "
+                       "Prefer this when you can predict the next steps.",
+              {"actions": {"type": "array", "items": {"type": "object"}}, "screenshot": B, "settle": N, "pause": N}, ["actions"], False, True),
+    "run_sequence": (t_run_sequence, "Execute a sequence of desktop actions with intelligence between steps: wait for elements before acting, skip missing ones, "
+                                     "repeat, pause, and screenshot after each step. Each step is {\"action\": <tool>, \"args\": {...}, \"wait_for\": {...}, "
+                                     "\"if_element\": {...}, \"repeat\": N, \"pause\": sec, \"screenshot_after\": bool, \"on_error\": \"stop\"|\"continue\"}.",
                      {"sequence": {"type": "array", "items": {"type": "object"}}}, ["sequence"], False, True),
 }
 
 
 def _tool_schema(name):
-    fn, desc, props, req, ro, after = TOOLS[name]
-    p = dict(props)
-    if after:
-        p.update(AFTER)
-    return {
-        "name": name,
-        "description": desc,
-        "inputSchema": {"type": "object", "properties": p, "required": req},
-        "annotations": {"readOnlyHint": ro, "destructiveHint": not ro},
-    }
+    _f, desc, props, required, read_only, after = TOOLS[name]
+    props = {**props, **(ZOOM.PROP if name in ZOOM.TOOLS else {}), **(AFTER if after else {})}
+    return {"name": name, "description": desc, "inputSchema": {"type": "object", "properties": props, "required": required},
+            "annotations": {"readOnlyHint": read_only, "destructiveHint": not read_only}}
 
 
 def _call(name, args):
-    fn, desc, props, req, ro, after = TOOLS[name]
-    missing = [r for r in req if r not in args]
+    f, _d, _p, required, _ro, after = TOOLS[name]
+    missing = [r for r in required if args.get(r) is None]
     if missing:
-        raise ValueError("Missing: " + ", ".join(missing))
-    res = fn(args)
+        raise ValueError("missing: " + ", ".join(missing))
+    if name not in FREE and w.locked():
+        raise RuntimeError("the session is locked, or Windows is asking for a permission: only the user can answer")
+    res = f(ZOOM.plain(name, args))
     content = res if isinstance(res, list) else [{"type": "text", "text": str(res)}]
     if after and args.get("screenshot_after"):
-        time.sleep(float(args.get("settle", 0.3)))
-        content += t_screenshot({})
+        nap(float(args.get("settle", SETTLE)))
+        content = content + t_screenshot({})
     return content
 
 
-COORD = Coordinator()  # coordinates are screen pixels: nothing to remember for each agent
+FREE = frozenset({"status", "check_permissions", "wait", "clipboard_read", "list_apps"})  # they work on a locked screen
 
 
-# ------------------------------------------------------------ JSON-RPC -----
+# --------------------------------------------------------------- agents ----
+def _save_view():
+    return dict(_scale), _target, ZOOM.view
+
+
+def _restore_view(view):
+    global _target
+    _scale.update(view[0])
+    _target, ZOOM.view = view[1:]
+
+
+def _locate(name, args):
+    """Where a call is about to act, in screen pixels; the pointer if name is None."""
+    if name is None:
+        return w.cursor()
+    if name in ("click", "move_mouse", "scroll") and args.get("x") is not None and args.get("y") is not None:
+        return on_screen(args["x"], args["y"])
+    if name == "drag":
+        return on_screen(args["from_x"], args["from_y"])
+    return None
+
+
+COORD = Coordinator(_save_view, _restore_view, _locate, w.let_go, follows=True)
+
+
+# ------------------------------------------------------------- JSON-RPC ----
 def _write(msg):
     sys.stdout.write(json.dumps(msg) + "\n")
     sys.stdout.flush()
 
 
+def _handle(req):
+    method, params = req.get("method"), req.get("params") or {}
+    if method == "initialize":
+        COORD.hello(params)
+        return {"protocolVersion": params.get("protocolVersion", "2025-06-18"), "capabilities": {"tools": {"listChanged": False}},
+                "serverInfo": {"name": "bolokoni", "version": SERVER_VERSION},
+                "instructions": "Control this Windows computer. To click, use click_element with the visible name; to manage windows, use window. Only for "
+                                "things without a name, take a screenshot and act with its pixel coordinates. find_elements is faster than a screenshot. "
+                                "Use batch when you can predict the next steps." + AGENT_INSTRUCTIONS + i18n.instructions()}
+    if method == "ping":
+        return {}
+    if method == "tools/list":
+        return {"tools": with_agent_tools([_tool_schema(n) for n in TOOLS])}
+    if method == "tools/call":
+        name = params.get("name")
+        if name not in TOOLS and name not in AGENT_TOOLS:
+            return {"content": [{"type": "text", "text": f"Error: unknown tool {name}"}], "isError": True}
+        try:
+            return {"content": COORD.call(name, params.get("arguments") or {}, lambda a: _call(name, a)), "isError": False}
+        except Exception as e:  # noqa: BLE001: every failure is an answer for the assistant
+            return {"content": [{"type": "text", "text": f"Error: {e}"}], "isError": True}
+    raise NotImplementedError(method)
+
+
 def main():
-    for line in sys.stdin:
-        line = line.strip()
-        if not line:
+    w.real_pixels()
+    w.short_sleeps()
+    for stream in (sys.stdin, sys.stdout):
+        stream.reconfigure(encoding="utf-8", newline="\n")
+    for raw in sys.stdin:
+        raw = raw.strip()
+        if not raw:
             continue
         try:
-            req = json.loads(line)
-        except json.JSONDecodeError:
+            req = json.loads(raw)
+        except ValueError:
             continue
         rid = req.get("id")
         try:
-            method = req.get("method")
-            if method == "initialize":
-                COORD.hello(req.get("params"))
-                res = {
-                    "protocolVersion": req.get("params", {}).get("protocolVersion", "2025-06-18"),
-                    "capabilities": {"tools": {"listChanged": False}},
-                    "serverInfo": {"name": "bolokoni", "version": SERVER_VERSION},
-                    "instructions": "Control this Windows computer. Use screenshot, click, move_mouse, drag, scroll, "
-                                    "type_text, key, open_application, open_url, list_windows, frontmost_app, "
-                                    "clipboard_read/write, wait. The Windows backend is a first iteration." + AGENT_INSTRUCTIONS + i18n.instructions(),
-                }
-            elif method == "ping":
-                res = {}
-            elif method == "tools/list":
-                res = {"tools": with_agent_tools([_tool_schema(n) for n in TOOLS])}
-            elif method == "tools/call":
-                params = req.get("params", {})
-                name = params.get("name")
-                if name not in TOOLS and name not in AGENT_TOOLS:
-                    res = {"content": [{"type": "text", "text": f"Error: unknown tool {name}"}], "isError": True}
-                else:
-                    try:
-                        res = {"content": COORD.call(name, params.get("arguments") or {}, lambda a: _call(name, a)), "isError": False}
-                    except Exception as e:
-                        res = {"content": [{"type": "text", "text": f"Error: {e}"}], "isError": True}
-            else:
-                raise NotImplementedError(method)
-            if rid is not None:
-                _write({"jsonrpc": "2.0", "id": rid, "result": res})
+            res = {"result": _handle(req)}
         except NotImplementedError as e:
-            if rid is not None:
-                _write({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": f"Method not found: {e}"}})
-        except Exception as e:
-            if rid is not None:
-                _write({"jsonrpc": "2.0", "id": rid, "error": {"code": -32603, "message": str(e)}})
+            res = {"error": {"code": -32601, "message": f"Method not found: {e}"}}
+        except Exception as e:  # noqa: BLE001
+            res = {"error": {"code": -32603, "message": str(e)}}
+        if rid is not None:
+            _write({"jsonrpc": "2.0", "id": rid, **res})
 
 
 if __name__ == "__main__":

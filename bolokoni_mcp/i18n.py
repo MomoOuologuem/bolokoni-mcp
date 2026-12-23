@@ -109,6 +109,19 @@ def _mac_languages():
         return []
 
 
+def _windows_languages():
+    """The same in the settings of Windows, then the language of its menus."""
+    import ctypes
+    import locale
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\International\User Profile") as key:
+            out = list(winreg.QueryValueEx(key, "Languages")[0])
+    except OSError:
+        out = []
+    return out + [locale.windows_locale.get(ctypes.windll.kernel32.GetUserDefaultUILanguage())]
+
+
 def chosen():
     """Language set by the user in BOLOKONI_LANG, or None."""
     given = os.environ.get("BOLOKONI_LANG")
@@ -120,7 +133,7 @@ def chosen():
 
 def language():
     """Language for the screen: the one set, else that of the system, else English."""
-    system = _mac_languages() if sys.platform == "darwin" else []
+    system = _mac_languages() if sys.platform == "darwin" else _windows_languages() if sys.platform == "win32" else []
     system += [os.environ.get(k) for k in ("LC_ALL", "LC_MESSAGES", "LANG")]
     return chosen() or next(filter(None, map(pick, system)), "en")
 
