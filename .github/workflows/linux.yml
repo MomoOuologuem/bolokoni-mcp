@@ -1,0 +1,42 @@
+# A click by name on GNOME, on something that moves: the published version, then the correction.
+name: Moving target on GNOME
+
+on:
+  push:
+    branches: [test-windows]
+    paths: [.github/workflows/linux.yml, .github/linux.py, .github/linux_moving.py, .github/cible_gtk.py, .github/test_linux.py]
+
+permissions:
+  contents: read
+
+jobs:
+  gnome:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: main, path: main}
+      - uses: actions/checkout@v4
+        with: {path: branch}
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends python3-gi python3-gi-cairo python3-pil python3-numpy gir1.2-atspi-2.0 gir1.2-gtk-3.0 gir1.2-gtk-4.0 gir1.2-gst-plugins-base-1.0 gstreamer1.0-pipewire gstreamer1.0-plugins-base gnome-shell pipewire wireplumber at-spi2-core gsettings-desktop-schemas dbus-user-session > /dev/null
+          cp -R main new
+          cp branch/.github/linux.py new/bolokoni_mcp/
+          cp branch/.github/test_linux.py new/tests/
+      - name: Unit tests
+        run: cd new && for t in linux agents logic workflow protocol; do echo "unit $t"; /usr/bin/python3 tests/test_$t.py 2>&1 | grep "^Ran\|^OK\|^FAIL\|^ERROR\|Error"; done
+      - run: |
+          export XDG_RUNTIME_DIR=$(mktemp -d) XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=GNOME LIBGL_ALWAYS_SOFTWARE=1
+          chmod 700 $XDG_RUNTIME_DIR
+          cat > /tmp/session.sh <<'IN'
+          gsettings set org.gnome.desktop.interface toolkit-accessibility true
+          pipewire & wireplumber &
+          sleep 1
+          gnome-shell --headless --virtual-monitor 1280x800 --wayland-display wayland-0 --no-x11 > /tmp/shell.log 2>&1 &
+          sleep 10
+          export WAYLAND_DISPLAY=wayland-0
+          timeout 150 /usr/bin/python3 branch/.github/linux_moving.py before npx -y bolokoni-mcp@0.3.0
+          timeout 150 /usr/bin/python3 branch/.github/linux_moving.py after /usr/bin/python3 new/bolokoni.py
+          IN
+          dbus-run-session -- bash /tmp/session.sh
