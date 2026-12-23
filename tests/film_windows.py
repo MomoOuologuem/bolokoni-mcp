@@ -23,6 +23,7 @@ from bolokoni_mcp import winapi as w  # noqa: E402
 OFFICE = r"C:\Program Files\LibreOffice\program\soffice.exe"
 FOLDER = os.path.join(os.path.expanduser("~"), "Documents", "Veille IA")
 SEARCH = "derni\u00e8res tendances de l\u2019IA dans le monde"
+SECOND = "RobotsMali livres en bambara avec l\u2019IA"
 TITLE = "Tendances mondiales de l\u2019IA, d\u00e9cembre 2026"
 TRENDS = [
     ("Agents", "40 % des grandes entreprises les d\u00e9ploient \u00e0 grande \u00e9chelle, contre 27 % un an plus t\u00f4t (McKinsey)."),
@@ -66,6 +67,25 @@ def words_of(path, part, tag):
     return ["".join(re.findall(r"<(?:w:)?t(?: [^>]*)?>([^<]*)</(?:w:)?t>", p)).replace("\u00a0", " ").replace("\u202f", " ") for p in re.findall(rf"<{tag}[ >].*?</{tag}>", xml, re.S)]
 
 
+def close_all(exe):
+    for x in w.windows():
+        if x["exe"].lower() == exe:
+            w.close(x["hwnd"])
+
+
+def google(b):
+    """The search box of Google, once its advertisement for Chrome is put away."""
+    try:
+        b("wait_for", window="Google - Brave", timeout=5)
+    except L.Refused:  # Brave began with another page
+        b("key", keys="ctrl+l")
+        b("type_text", text="google.com/?hl=fr\n", char_delay=0.03)
+    b("wait_for", name="Rech.", app="Brave", timeout=12)
+    if "Ne pas utiliser Chrome" in b("find_elements", name="Ne pas utiliser Chrome", app="Brave"):
+        b("click_element", name="Ne pas utiliser Chrome", app="Brave")
+    b("click_element", name="Rech.", app="Brave")
+
+
 def ready(b):
     """What would take time in the film: the first start of each program, and what this machine had open."""
     for x in w.windows():  # the console of GitHub
@@ -77,32 +97,43 @@ def ready(b):
     subprocess.run(["taskkill", "/f", "/im", "soffice.bin", "/im", "soffice.exe"], capture_output=True)
     time.sleep(1)
     subprocess.Popen([OFFICE, "--quickstart", "--nologo", "--norestore"])
-    for name, seconds in (("Brave", 5), ("File Explorer", 1)):
-        b("open_application", name=name)
-        time.sleep(seconds)
-        L.picture("ready-" + name[:5])
-        for x in w.windows():
-            if x["exe"].lower() in ("brave.exe", "explorer.exe"):
-                w.close(x["hwnd"])
-        time.sleep(1.5)
+    for first in (True, False):  # Brave welcomes its user the first time, then speaks of its shields and Google of Chrome
+        b("open_application", name="Brave")
+        time.sleep(6)
+        L.picture(f"ready-Brave-{first}")
+        if not first:
+            google(b)
+            b("type_text", text="Mali technologie\n", char_delay=0.02)
+            time.sleep(4)
+            L.picture("ready-search")
+        close_all("brave.exe")
+        L.until(lambda: "brave.exe" not in subprocess.run(["tasklist"], capture_output=True, text=True).stdout.lower(), 8, 0.5)
+    b("open_application", name="File Explorer")
+    time.sleep(1)
+    close_all("explorer.exe")
+    time.sleep(1)
     say("open: " + "; ".join(f"{x['app']} - {x['title']}" for x in w.windows() if not x["min"]))
 
 
 def scene(awa, moussa, fatoumata):
     awa("open_application", name="Brave")
     awa("window", window="Brave", action="right")
-    awa("key", keys="ctrl+l")
-    awa("type_text", text="google.com/?hl=fr\n", char_delay=0.03)
-    awa("wait_for", name="Rech.", app="Brave", timeout=10)
-    awa("click_element", name="Rech.", app="Brave")
+    google(awa)
     awa("type_text", text=SEARCH + "\n", char_delay=0.025)
-    if "exceptionnel" in awa("wait_for", name="Outils", app="Brave", timeout=10):
-        raise L.Refused("Google asks for a check that only a person may do")
-    time.sleep(0.8)
+    awa("wait_for", window="monde - Recherche Google", timeout=10)  # if Google wants to know who is there, the scene stops: only a person may answer
+    time.sleep(1.2)
     L.picture("search")
     for _ in range(3):
         awa("scroll", x=960, y=430, direction="down", amount=3)
-        time.sleep(0.7)
+        time.sleep(0.8)
+    awa("click_element", name="Rech.", app="Brave")
+    awa("key", keys="ctrl+a")
+    awa("type_text", text=SECOND + "\n", char_delay=0.02)
+    awa("wait_for", window="bambara", timeout=10)
+    time.sleep(1.0)
+    L.picture("second-search")
+    awa("scroll", x=960, y=430, direction="down", amount=2)
+    time.sleep(0.8)
 
     moussa("list_windows")
     moussa("open_application", name="LibreOffice Writer")
@@ -111,7 +142,11 @@ def scene(awa, moussa, fatoumata):
     moussa("type_text", text=TITLE + "\n", char_delay=0.02)
     moussa("key", keys="shift+f12")
     path = L.Follow()
-    moussa("type_text", text="\n".join(f"*{a}* : {b}" for a, b in TRENDS), char_delay=0.012)
+    for n, (name, words) in enumerate(TRENDS):
+        moussa("key", keys="ctrl+b")
+        moussa("type_text", text=name, char_delay=0.012)
+        moussa("key", keys="ctrl+b")
+        moussa("type_text", text=f" : {words}" + "\n" * (n + 1 < len(TRENDS)), char_delay=0.009)
     path = path.stop()
     say(f"the cursor of Moussa was seen at {len(path)} places on {len({y for _t, _x, y in path})} heights")
     L.picture("summary")
@@ -126,6 +161,8 @@ def scene(awa, moussa, fatoumata):
     fatoumata("type_text", text="\n".join("\t".join(r) for r in AGENDA) + "\n", char_delay=0.012)
     path = path.stop()
     say(f"the cursor of Fatoumata was seen at {len(path)} places on {len({y for _t, _x, y in path})} heights")
+    for keys in ("ctrl+home", "shift+down", "shift+space", "ctrl+b"):  # the title and the heads of the columns
+        fatoumata("key", keys=keys)
     L.picture("agenda")
     fatoumata("key", keys="ctrl+s")
     fatoumata("wait_for", window="Save As", timeout=6)
@@ -135,8 +172,12 @@ def scene(awa, moussa, fatoumata):
     fatoumata("window", window="File Explorer", action="right")
     fatoumata("click_element", name="Documents", app="File Explorer", role="list item", double=True)
     fatoumata("click_element", name="Veille IA", app="Documents", double=True)
+    time.sleep(0.6)
+    L.picture("folder")
+    fatoumata("click_element", name="Agenda de travail", app="Veille IA", double=True)
+    time.sleep(1.3)
     fatoumata("click_element", name="Tendances IA", app="Veille IA", double=True)
-    time.sleep(2)
+    time.sleep(2.5)
 
 
 def main():

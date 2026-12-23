@@ -15,7 +15,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: windows-2022, what: office}
+          - {os: windows-11-arm, what: 0}
+          - {os: windows-11-arm, what: 1}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     steps:
@@ -23,8 +24,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - if: matrix.what == 'office'
-        run: choco install libreoffice-fresh -y --no-progress --limit-output | Select-Object -Last 3
       - run: |
           Get-Process WWAHost, wsl -ErrorAction SilentlyContinue | Stop-Process -Force
           python tests/probe.py ${{ matrix.what }} --images
@@ -48,7 +47,7 @@ jobs:
           "installed in $([int]((Get-Date) - $t).TotalSeconds) s"
           $k = 'HKLM:\SOFTWARE\Policies\BraveSoftware\Brave'
           New-Item -Force -Path $k | Out-Null
-          foreach ($n in 'PromotionalTabsEnabled', 'DefaultBrowserSettingEnabled', 'MetricsReportingEnabled', 'BraveAIChatEnabled', 'BraveP3AEnabled', 'BraveStatsPingEnabled', 'TranslateEnabled') { Set-ItemProperty $k $n 0 -Type DWord }
+          foreach ($n in 'PromotionalTabsEnabled', 'DefaultBrowserSettingEnabled', 'MetricsReportingEnabled', 'BraveAIChatEnabled', 'BraveP3AEnabled', 'BraveStatsPingEnabled', 'TranslateEnabled', 'BackgroundModeEnabled') { Set-ItemProperty $k $n 0 -Type DWord }
           foreach ($n in 'BraveRewardsDisabled', 'BraveWalletDisabled', 'BraveVPNDisabled', 'BraveNewsDisabled', 'BraveTalkDisabled') { Set-ItemProperty $k $n 1 -Type DWord }
           Set-ItemProperty $k RestoreOnStartup 4 -Type DWord
           New-Item -Force -Path "$k\RestoreOnStartupURLs" | Out-Null
@@ -61,6 +60,7 @@ jobs:
             @('/org.openoffice.Office.Linguistic/SpellChecking', 'IsSpellAuto', 'false'), @('/org.openoffice.Office.Linguistic/General', 'DefaultLocale', 'fr-FR'),
             @('/org.openoffice.Office.Writer/AutoFunction/Completion', 'Enable', 'false'),
             @('/org.openoffice.Office.Common/Save/Document', 'WarnAlienFormat', 'false'),
+            @('/org.openoffice.Office.Writer/Layout/Zoom', 'Type', '1'), @('/org.openoffice.Office.Calc/Layout/Zoom', 'Value', '130'),
             @('/org.openoffice.Setup/Office/Factories/org.openoffice.Setup:Factory[''com.sun.star.text.TextDocument'']', 'ooSetupFactoryDefaultFilter', 'MS Word 2007 XML'),
             @('/org.openoffice.Setup/Office/Factories/org.openoffice.Setup:Factory[''com.sun.star.sheet.SpreadsheetDocument'']', 'ooSetupFactoryDefaultFilter', 'Calc MS Excel 2007 XML'))
           $x = '<?xml version="1.0" encoding="UTF-8"?><oor:items xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'

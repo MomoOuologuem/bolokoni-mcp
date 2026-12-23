@@ -465,6 +465,12 @@ def by_name(b, app, title, extra=()):
         where = round(e["dx"], 1), round(e["dy"], 1)
     check("button clicked, at its middle", e and (where == "" or all(abs(v) <= 1.5 for v in where)), f"off by {where}, {b.took:.2f} s: {said[:120]}" + ("" if e else f" {app.events()}"))
     app.mark()
+    try:
+        said = b("type_text", text="perdu ", agent="Awa")
+    except Refused as e:
+        said = str(e)
+    check("nothing is typed on a button", "nothing was typed" in said and not app.heard("click", seconds=0.3), said)
+    app.mark()
     b("click_element", name="Accepter", app=title, agent="Awa")
     check("box ticked", app.heard("check", lambda e: str(e["v"]).lower() == "true"))
     said = b("find_elements", app=title, name="Accepter")
@@ -636,13 +642,82 @@ def group_notepad(b):
     b("key", keys="ctrl+a", agent="Awa")
     b("hotkey", name="copy", agent="Awa")
     check("pasted", b("clipboard_read").endswith("coll\u00e9 " + LINES[3]))
-    said = b("window", window="Notepad", action="close", agent="Awa")
-    if window_named("Notepad"):
-        names = b("find_elements", app="Notepad", role="button")
-        picture("notepad-question")
+    close_unsaved(b, "Notepad")
+
+
+def close_unsaved(b, title):
+    """Close a window that asks whether to save."""
+    said = b("window", window=title, action="close", agent="Awa")
+    if window_named(title):
+        names = b("find_elements", app=title, role="button")
+        picture("question")
         answer = next((n for n in ("Don't Save", "Don\u2019t save", "Don't save", "Ne pas enregistrer") if n.lower() in names.lower()), "Don't save")
-        said = b("click_element", name=answer, app="Notepad", agent="Awa")
-    check("closed without saving, through its question", until(lambda: not window_named("Notepad"), 3), said)
+        said = b("click_element", name=answer, app=title, agent="Awa")
+    check(f"{title} closed without saving, through its question", until(lambda: not window_named(title), 4), said)
+
+
+def group_office(b):
+    """LibreOffice, which says where it writes only to who asks as an input method does."""
+    if not os.path.isfile(r"C:\Program Files\LibreOffice\program\soffice.exe"):
+        info("LibreOffice is not installed")
+        return
+    title, text = "LibreOffice Writer", "\n".join([PHRASE, LINES[2], LINES[3]] * 2)
+    b("open_application", name=title, wait=60, agent="Awa")
+    until(lambda: window_named(title), 60)
+    time.sleep(3)
+    b("window", window=title, action="focus", agent="Awa")
+    b("key", keys="escape", agent="Awa")  # the tip of the day
+    said = b("find_elements", app=title)
+    check("Writer describes itself", all(n in said for n in ("File", "Format")), f"{b.took * 1000:.0f} ms: {said[:200]!r}")
+    b("window", window=title, action="focus", agent="Awa")
+    b("clipboard_write", text="")
+    follow = Follow()
+    b("type_text", text=text, agent="Awa")
+    path = follow.stop()
+    picture("writer")
+    follows(path)
+    b("key", keys="ctrl+a", agent="Awa")  # the cursor is placed after each key: what is selected must not suffer from it
+    b("key", keys="ctrl+c", agent="Awa")
+    got = until(lambda: b("clipboard_read"), 3).replace("\r", "\n").strip("\n")
+    check("text typed exactly in Writer, and kept when it is selected", got == text, f"{got!r}")
+    close_unsaved(b, title)
+    title, text = "LibreOffice Calc", "Jour\tMatin\nLundi\tVeille"
+    b("open_application", name=title, wait=30, agent="Awa")
+    b("clipboard_write", text="")
+    follow = Follow()
+    b("type_text", text=text + "\n", agent="Awa")
+    path = follow.stop()
+    check("the cursor goes from cell to cell", len({x for _t, x, _y in path}) > 3 and len({y for _t, _x, y in path}) > 2, f"{len(path)} places")
+    for keys in ("ctrl+home", "shift+right", "shift+down", "ctrl+c"):
+        b("key", keys=keys, agent="Awa")
+    picture("calc")
+    got = until(lambda: b("clipboard_read"), 3).replace("\r", "\n").strip("\n")
+    check("cells typed exactly in Calc, and kept when they are selected", got == text, f"{got!r}")
+    close_unsaved(b, title)
+
+
+def group_console(b):
+    """A command typed in a console, with Enter at its end."""
+    terminal = shutil.which("wt")
+    for name, command in (("Console", ["conhost.exe", "cmd.exe", "/k", "title Cible Console"]),
+                          ("Terminal", terminal and [terminal, "-w", "new", "--title", "Cible Terminal", "--suppressApplicationTitle", "cmd.exe"])):
+        if not command:
+            info(f"no {name} here")
+            continue
+        file, title = os.path.join(WORK, name + ".txt"), "Cible " + name
+        subprocess.Popen(command)
+        if not check(f"{name} opens", until(lambda: window_named(title), 15)):
+            continue
+        time.sleep(1.0)
+        b("window", window=title, action="focus", agent="Awa")
+        try:
+            said = b("type_text", text=f'echo {PHRASE}> "{file}"\n', agent="Awa")
+        except Refused as e:
+            said = f"refused: {e}"
+        got = until(lambda: os.path.exists(file) and open(file, encoding="utf-8", errors="replace").read(), 3)
+        check(f"{name}: the command was typed and run", (got or "").strip() == PHRASE, f"{got!r} {said}")
+        picture(name)
+        b("window", window=title, action="close", agent="Awa")
 
 
 def one_browser(b, name, command):
@@ -681,6 +756,12 @@ def one_browser(b, name, command):
             follows(path)
     b("screenshot")
     picture(f"{name}-text")
+    b("key", keys="ctrl+home", agent="Awa")
+    b("click_element", name="Page d\u2019essai", app=title, agent="Awa")
+    try:
+        check("Enter is not pressed after a text that went nowhere", False, b("type_text", text="perdu\n", agent="Awa"))
+    except Refused as e:
+        check("Enter is not pressed after a text that went nowhere", "Enter was not pressed" in str(e), e)
     b("window", window=title, action="close", agent="Awa")
     site.http.shutdown()
 
@@ -1042,6 +1123,7 @@ def screen(width, height):
 
 
 GROUPS = {"basics": group_basics, "forms": group_forms, "wpf": group_wpf, "windows": group_windows, "notepad": group_notepad, "web": group_web, "explorer": group_explorer,
+          "console": group_console, "office": group_office,
           "agents": group_agents, "esc": group_esc, "reach": group_reach, "toolkits": group_toolkits}
 
 

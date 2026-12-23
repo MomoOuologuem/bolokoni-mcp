@@ -37,8 +37,10 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-2025, windows-2022, windows-11-arm]
-        groups: ["basics forms wpf", "windows notepad explorer", "agents esc reach", "web", "toolkits"]
+        groups: ["basics forms wpf", "windows notepad explorer console", "agents esc reach", "web", "toolkits"]
         include:
+          - {os: windows-2022, groups: office}
+          - {os: windows-2025, groups: office}
           - {os: windows-2025, groups: "basics forms agents", scale: "--scale=2"}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
@@ -50,6 +52,8 @@ jobs:
       - if: matrix.groups == 'toolkits'
         run: python -m pip install --quiet --disable-pip-version-check PySide6-Essentials
         continue-on-error: true
+      - if: matrix.groups == 'office'
+        run: choco install libreoffice-fresh -y --no-progress --limit-output | Select-Object -Last 3
       - name: Put away the welcome pages of a new Windows and of Edge
         run: |
           New-Item -Force -Path HKLM:\SOFTWARE\Policies\Microsoft\Edge | Out-Null

@@ -499,6 +499,22 @@ def window_at(x, y):
     return user32.GetAncestor(hwnd, 2) if hwnd else None
 
 
+def keyboard():
+    """What the thread of the window in front says of the keyboard: the part that has it, the insertion point. None if it says nothing."""
+    info = GuiInfo(sizeof(GuiInfo))
+    return info if user32.GetGUIThreadInfo(user32.GetWindowThreadProcessId(foreground(), None), byref(info)) else None
+
+
+def digested(seconds=8.0):
+    """Wait until the application has dealt with the keys sent so far. False if it hangs.
+    Between two keys it answers the messages of other programs: three answers, and a key and its letter are behind it."""
+    info = keyboard()
+    hwnd, end = info.focus if info and info.focus else foreground(), time.monotonic() + seconds
+    if not hwnd or all(answers(hwnd, seconds) for _ in range(3)):
+        return True
+    return time.monotonic() < end - 0.1 and not user32.IsHungAppWindow(hwnd)  # it refuses to answer, which does not mean that it hangs
+
+
 def answers(hwnd, seconds):
     """Wait until the program of a window answers. False if it does not in this time: it is busy, or hangs."""
     return bool(hwnd and user32.SendMessageTimeoutW(hwnd, 0, 0, 0, 2, round(seconds * 1000), byref(c_size_t())))
@@ -1131,6 +1147,12 @@ class Automation:
             return node, None
         return node, node.get(14, (c_int, P), 10014, byref(GUID("32EBA289-3583-42C9-9C59-3B6D9A1E9B6A")))
 
+    def pressed_by_keys(self):
+        """The button, link... that has the keyboard, described, or None: letters are lost there, a space or Enter presses it."""
+        node = self.start().get(8)
+        kind = node.number(21) if node else 0
+        return f'{ROLES[kind]} "{self.value(node, NAME) or ""}"' if kind in (50000, 50002, 50005, 50011, 50013, 50019, 50031) else None
+
     def field_text(self, most=400):
         """What is before the insertion point of the field in use, or all it holds; None if it does not tell."""
         node, text = self._writing()
@@ -1178,13 +1200,12 @@ UI = Automation()
 
 def caret():
     """Real position of the insertion point of the window in front, or None."""
-    info, thread = GuiInfo(sizeof(GuiInfo)), user32.GetWindowThreadProcessId(foreground(), None)
-    known = user32.GetGUIThreadInfo(thread, byref(info))
-    if known and info.focus and class_of(info.focus).startswith("SAL"):  # LibreOffice says where it is only when letters are about to be composed
-        for message in (0x10D, 0x10E):  # composition starts, and ends at once
-            user32.SendMessageTimeoutW(info.focus, message, 0, 0, 2, 200, byref(c_size_t()))
-        known = user32.GetGUIThreadInfo(thread, byref(info))
-    if known and info.caret and info.rect.bottom > info.rect.top:
+    info = keyboard()
+    if info and info.focus and class_of(info.focus).startswith("SAL"):
+        # LibreOffice places it when an input method is about to compose letters. Never tell it that they are finished: it would replace what is selected
+        user32.SendMessageTimeoutW(info.focus, 0x10D, 0, 0, 2, 200, byref(c_size_t()))
+        info = keyboard()
+    if info and info.caret and info.rect.bottom > info.rect.top:
         p = POINT(info.rect.left, (info.rect.top + info.rect.bottom) // 2)
         user32.ClientToScreen(info.caret, byref(p))
         return p.x, p.y

@@ -331,9 +331,15 @@ def t_type(args):
     pause = max(0.0, min(float(args.get("char_delay", 0.006)), 1.0))
     front, drawn = w.foreground(), COORD.drawing()
     seen = field_text()
+    if text.strip():
+        on_a_button()
     arrive()
     look = time.monotonic() + 0.12
     for n, c in enumerate(text):
+        if c == "\n" and n and n == len(text) - 1:  # the last Enter often sends: not if the text went elsewhere
+            lost = check(text[:-1], seen)
+            if lost:
+                raise RuntimeError(f"Enter was not pressed after the text.{lost} Look at the screen: something else may have the keyboard")
         if w.foreground() != front:
             now = w.foreground()
             if front and now and w.root_owner(now) != w.root_owner(front):  # a list of proposals under a field is fine
@@ -345,6 +351,8 @@ def t_type(args):
             press((), 0x09)
         else:
             w.character(c)
+        if not w.digested():
+            raise RuntimeError(f"{line(w.window(front))} does not answer any more: stopped after {n + 1} of {len(text)} characters. Look at the screen before going on")
         nap(pause)
         if drawn and time.monotonic() >= look:  # a fifth of the time at most
             began = time.monotonic()
@@ -353,10 +361,20 @@ def t_type(args):
                 COORD.publish(*at)
             look = time.monotonic() + max(0.12, 4 * (time.monotonic() - began))
     nap(0.06)
-    w.answers(front, 3.0)  # it may have stopped for a moment, for instance to load the letters of another script
+    w.digested()  # it may have stopped for a moment, for instance to load the letters of another script
     said = "" if text.endswith("\n") else check(text, seen)
     arrive(settled=True)
     return f"Typed {len(text)} characters." + said + note()
+
+
+def on_a_button():
+    """Refuse to type where letters are lost, and where a space or Enter would press something."""
+    try:
+        there = w.UI.pressed_by_keys()
+    except OSError:
+        return
+    if there:
+        raise RuntimeError(f"nothing was typed: the keyboard is on {there}, not in a text field. Click the field first; if it is hidden, close what covers it")
 
 
 def field_text():
@@ -369,7 +387,7 @@ def field_text():
 
 def check(text, before):
     """Did the field get what was typed? A word for the assistant if not."""
-    last = text.replace("\t", " ").rsplit("\n", 1)[-1][-60:]
+    last = text.rsplit("\n", 1)[-1].rsplit("\t", 1)[-1][-60:]  # a tab may lead to another field, or cell
     if before is None or not last:
         return ""
     flat = lambda v: " ".join((v or "").replace("\u00a0", " ").split())
