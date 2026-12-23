@@ -1178,8 +1178,13 @@ UI = Automation()
 
 def caret():
     """Real position of the insertion point of the window in front, or None."""
-    info = GuiInfo(sizeof(GuiInfo))
-    if user32.GetGUIThreadInfo(user32.GetWindowThreadProcessId(foreground(), None), byref(info)) and info.caret and info.rect.bottom > info.rect.top:
+    info, thread = GuiInfo(sizeof(GuiInfo)), user32.GetWindowThreadProcessId(foreground(), None)
+    known = user32.GetGUIThreadInfo(thread, byref(info))
+    if known and info.focus and class_of(info.focus).startswith("SAL"):  # LibreOffice says where it is only when letters are about to be composed
+        for message in (0x10D, 0x10E):  # composition starts, and ends at once
+            user32.SendMessageTimeoutW(info.focus, message, 0, 0, 2, 200, byref(c_size_t()))
+        known = user32.GetGUIThreadInfo(thread, byref(info))
+    if known and info.caret and info.rect.bottom > info.rect.top:
         p = POINT(info.rect.left, (info.rect.top + info.rect.bottom) // 2)
         user32.ClientToScreen(info.caret, byref(p))
         return p.x, p.y

@@ -58,17 +58,19 @@ def look(name, at):
     sw, sh = w.screen_size(); L.picture(name, w.capture(0, 0, sw, sh, sw // 2, sh // 2, 0.7, dot=at and (at[0], at[1] + at[3] // 2)))
 
 
+def chord(*keys):
+    for k in keys: w.key(k, True)
+    for k in reversed(keys): w.key(k, False)
+    time.sleep(0.4)
+
+
 def office():
-    say(start("--writer")); time.sleep(3); stop()
-    h = start("--writer"); say("elements", len(safe(lambda: UI.elements(h)))); say(ia2(h))
-    w.key(0x1B, True); w.key(0x1B, False); time.sleep(0.5)
-    for k, t in enumerate(("Bonjour", " le monde", "\n", "Ligne deux", " qui va jusqu'au bout de la ligne pour voir ce que fait le retour automatique de Writer, encore un peu, et encore", "\n\nFin")):
-        write(t); said, at = by_ime(); say(repr(t[:20]), said); look(f"writer-{k}", at)
-    write(" ok"); w.key(0x11, True); w.key(0x41, True); w.key(0x41, False); w.key(0x43, True); w.key(0x43, False); w.key(0x11, False); time.sleep(0.5); say("text:", repr(w.clipboard_get()))
-    stop(); h = start("--calc")
-    for k, t in enumerate(("Jour", "\t", "Awa", "\t", "Moussa", "\n", "Lundi", "\n")):
-        write(t); said, at = by_ime(); say(repr(t), said); look(f"calc-{k}", at)
-    stop()
+    """Asking where the insertion point is must not touch what is selected."""
+    say(start("--writer")); time.sleep(3); stop(); start("--writer")
+    write("Un deux trois"); say("Writer, caret", w.caret())
+    chord(0x11, 0x41); say("caret with everything selected", w.caret()); time.sleep(0.4); chord(0x11, 0x43); say("SELECTION KEPT" if w.clipboard_get().strip() == "Un deux trois" else "SELECTION LOST", repr(w.clipboard_get()))
+    chord(0x23); write(" quatre"); chord(0x11, 0x41); w.caret(); chord(0x11, 0x43); say("text", repr(w.clipboard_get())); stop()
+    start("--calc"); write("Jour\tAwa\n"); chord(0x26); say("Calc, caret on a full cell", w.caret()); time.sleep(0.4); chord(0x11, 0x43); say("CELL KEPT" if w.clipboard_get().strip() == "Jour" else "CELL LOST", repr(w.clipboard_get())); stop()
 
 
 def notepad():

@@ -91,6 +91,9 @@ def ready(b):
 def scene(awa, moussa, fatoumata):
     awa("open_application", name="Brave")
     awa("window", window="Brave", action="right")
+    awa("key", keys="ctrl+l")
+    awa("type_text", text="google.com/?hl=fr\n", char_delay=0.03)
+    awa("wait_for", name="Rech.", app="Brave", timeout=10)
     awa("click_element", name="Rech.", app="Brave")
     awa("type_text", text=SEARCH + "\n", char_delay=0.025)
     if "exceptionnel" in awa("wait_for", name="Outils", app="Brave", timeout=10):

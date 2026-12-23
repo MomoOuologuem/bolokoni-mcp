@@ -11,13 +11,11 @@ permissions:
 
 jobs:
   probe:
-    if: false
     strategy:
       fail-fast: false
       matrix:
         include:
           - {os: windows-2022, what: office}
-          - {os: windows-11-arm, what: notepad}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     steps:
