@@ -2,11 +2,9 @@
 import json, os, subprocess, sys, tempfile, time
 here = os.path.dirname(os.path.abspath(__file__))
 for gtk in ("3", "4"):
-    log = tempfile.mktemp()
+    log = f"/tmp/cible{gtk}.log"
     open(log, "w").close()
     lines = lambda: open(log, encoding="utf-8").read().splitlines()
-    app = subprocess.Popen(["/usr/bin/python3", here + "/cible_gtk.py", gtk, log])
-    time.sleep(4)
     p = subprocess.Popen(sys.argv[2:], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8", env={**os.environ, "BOLOKONI_STATE_DIR": tempfile.mkdtemp()})
 
     def ask(method, **params):
@@ -18,8 +16,9 @@ for gtk in ("3", "4"):
         r = ask("tools/call", **{"name": tool_name, "arguments": arguments})
         return " ".join(c.get("text", "") for c in r.get("result", {}).get("content", [])) or str(r)[:200]
     ask("initialize")
-    if gtk == "3":
-        print("windows:", tool("find_elements")[:300], flush=True)
+    print("move", tool("open_application", name=f"Cible {gtk}")[:200], flush=True)
+    time.sleep(2)
+    print("move", tool("find_elements")[:400].replace("\n", "; "), flush=True)
     good, times = 0, []
     for name in ("Mopti", "Bamako", "Gao", "S\u00e9gou", "Mopti", "Gao"):
         a = tool("click_element", name="Armer")
@@ -33,4 +32,5 @@ for gtk in ("3", "4"):
     print(f"== {sys.argv[1]} GTK {gtk}: {good} of 6, {sum(times) / 6:.2f} s a click", flush=True)
     p.stdin.close()
     p.wait(15)
-    app.kill()
+    subprocess.run(["pkill", "-f", f"cible_gtk.py {gtk}"])
+    time.sleep(1)

@@ -29,6 +29,8 @@ jobs:
       - run: |
           export XDG_RUNTIME_DIR=$(mktemp -d) XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=GNOME LIBGL_ALWAYS_SOFTWARE=1
           chmod 700 $XDG_RUNTIME_DIR
+          mkdir -p ~/.local/share/applications
+          for v in 3 4; do printf '[Desktop Entry]\nType=Application\nName=Cible %s\nExec=/usr/bin/python3 %s/branch/.github/cible_gtk.py %s /tmp/cible%s.log\n' $v "$PWD" $v $v > ~/.local/share/applications/dev.bolokoni.Cible$v.desktop; done
           cat > /tmp/session.sh <<'IN'
           gsettings set org.gnome.desktop.interface toolkit-accessibility true
           pipewire & wireplumber &
