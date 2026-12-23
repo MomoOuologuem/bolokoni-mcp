@@ -455,7 +455,7 @@ def by_name(b, app, title, extra=()):
         where = e["x"] - (x.box[0] + x.box[2] / 2), e["y"] - (x.box[1] + x.box[3] / 2)
     elif e and "dx" in e:
         where = round(e["dx"], 1), round(e["dy"], 1)
-    check("button clicked, at its middle", e and (where == "" or all(abs(v) <= 1.5 for v in where)), f"off by {where}, {b.took:.2f} s: {said[:120]}")
+    check("button clicked, at its middle", e and (where == "" or all(abs(v) <= 1.5 for v in where)), f"off by {where}, {b.took:.2f} s: {said[:120]}" + ("" if e else f" {app.events()}"))
     app.mark()
     b("click_element", name="Accepter", app=title, agent="Awa")
     check("box ticked", app.heard("check", lambda e: str(e["v"]).lower() == "true"))
@@ -688,7 +688,7 @@ def group_web(b):
         profile = os.path.join(WORK, "firefox")
         os.makedirs(profile, exist_ok=True)
         with open(os.path.join(profile, "user.js"), "w") as f:
-            f.write('user_pref("browser.aboutwelcome.enabled", false);user_pref("datareporting.policy.dataSubmissionEnabled", false);user_pref("browser.shell.checkDefaultBrowser", false);\n')
+            f.write('user_pref("termsofuse.bypassNotification", true);user_pref("browser.preonboarding.enabled", false);user_pref("browser.aboutwelcome.enabled", false);user_pref("datareporting.policy.dataSubmissionEnabled", false);user_pref("browser.shell.checkDefaultBrowser", false);\n')
         web(b, "firefox", [firefox, "-no-remote", "-profile", profile])
 
 
@@ -977,7 +977,8 @@ def group_toolkits(b):
         path, _ = typed_right(b, app, "notes", "a Qt field")
         follows(path)
         app.close()
-    home = next((v for k, v in sorted(os.environ.items(), reverse=True) if k.startswith("JAVA_HOME") and os.path.isdir(v)), None)
+    homes = [(int(m[1]), v) for k, v in os.environ.items() for m in [re.match(r"JAVA_HOME_(\d+)", k)] if m and int(m[1]) >= 11 and os.path.isdir(v)]
+    home = max(homes)[1] if homes else None  # older ones do not start a source file
     if not home:
         return info("no Java here")
     source, log = os.path.join(WORK, "Cible.java"), os.path.join(WORK, "java.log")
@@ -1026,6 +1027,7 @@ GROUPS = {"basics": group_basics, "forms": group_forms, "wpf": group_wpf, "windo
 
 def main():
     global group
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     w.real_pixels()
     wanted = [a for a in sys.argv[1:] if not a.startswith("-")] or list(GROUPS)
     for a in sys.argv[1:]:

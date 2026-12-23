@@ -420,7 +420,7 @@ def window(hwnd):
     """{hwnd, title, app, exe, min} of a window, or None."""
     if not hwnd or not user32.IsWindow(hwnd):
         return None
-    pid, title = _pid(hwnd), _words(user32.InternalGetWindowText, hwnd)
+    pid, title = _pid(hwnd), _words(user32.InternalGetWindowText, hwnd).replace("\u200b", "")  # Edge puts one in its name
     if class_of(hwnd) == "ApplicationFrameWindow":  # a frame that Windows puts around a Store application
         inside = next((c for c in _all(hwnd) if class_of(c) == "Windows.UI.Core.CoreWindow"), None)
         pid = _pid(inside) if inside else pid

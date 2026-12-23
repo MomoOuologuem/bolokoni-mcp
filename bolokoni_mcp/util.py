@@ -37,7 +37,8 @@ def norm(v: str | None) -> str:
     """Fold accents, case and whitespace: 'Save As…' -> 'save as'."""
     v = unicodedata.normalize("NFKD", v or "")
     v = v.replace("\u2019", "'").replace("\u2018", "'")  # l\u2019onglet, as French interfaces write it
-    folded = " ".join("".join(c for c in v if not unicodedata.combining(c)).lower().split())
+    # nor accents, nor signs that are not seen: some titles have them in the middle of a word
+    folded = " ".join("".join(c for c in v if not unicodedata.combining(c) and unicodedata.category(c) != "Cf").lower().split())
     folded = folded.rstrip(". ")
     return folded or v
 

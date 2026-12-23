@@ -300,11 +300,16 @@ def t_hotkey(args):
     return t_key({"keys": keys, "repeat": args.get("repeat", 1)})
 
 
-def arrive():
+def arrive(settled=False):
     """Bring the cursor of the agent to where the next letter goes, when Windows can tell."""
     if not COORD.drawing():
         return
     at = w.caret()
+    for _ in range(8 if settled else 0):  # an application may tell it a little late
+        nap(0.05)
+        was, at = at, w.caret()
+        if at == was:
+            break
     if at:
         COORD.glide(*at)
 
@@ -338,7 +343,7 @@ def t_type(args):
             look = time.monotonic() + max(0.12, 4 * (time.monotonic() - began))
     nap(0.06)
     said = "" if text.endswith("\n") else check(text, seen)
-    arrive()
+    arrive(settled=True)
     return f"Typed {len(text)} characters." + said + note()
 
 
@@ -562,6 +567,7 @@ def t_find_elements(args):
     seen = [e for e in found if not e.away]
     lines = labels(seen or found if args.get("name") else seen)
     if not lines:
+        reachable(w.root_owner(scope(args.get("app") or "")[1][-1]))
         return "No matching element. The application may not describe its interface: use screenshot instead."
     return "\n".join(lines[:100]) + (f"\n... {len(lines) - 100} more, narrow with name or role" if len(lines) > 100 else "")
 
@@ -936,6 +942,8 @@ def _handle(req):
 def main():
     w.real_pixels()
     w.short_sleeps()
+    if sys.getwindowsversion().build < 19041 and not os.environ.get("BOLOKONI_OVERLAY_RECORD"):
+        os.environ["BOLOKONI_OVERLAY"] = "off"  # before version 2004, Windows 10 cannot leave the drawings out of images
     for stream in (sys.stdin, sys.stdout):
         stream.reconfigure(encoding="utf-8", newline="\n")
     for raw in sys.stdin:

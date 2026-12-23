@@ -51,7 +51,7 @@ class PointF(Structure):
 
 _declare(user32, {
     "UpdateLayeredWindow": (W.BOOL, W.HWND, P, P, P, P, P, c_ulong, P, c_ulong), "SetWindowDisplayAffinity": (W.BOOL, W.HWND, c_ulong),
-    "ShowWindow": (W.BOOL, W.HWND, c_int), "PeekMessageW": (W.BOOL, P, W.HWND, c_uint, c_uint, c_uint), "GetMessageW": (c_int, P, W.HWND, c_uint, c_uint),
+    "SetWindowLongPtrW": (c_size_t, W.HWND, c_int, c_size_t), "ShowWindow": (W.BOOL, W.HWND, c_int), "PeekMessageW": (W.BOOL, P, W.HWND, c_uint, c_uint, c_uint), "GetMessageW": (c_int, P, W.HWND, c_uint, c_uint),
     "DispatchMessageW": (c_size_t, P), "SetWindowsHookExW": (P, c_int, HOOK, P, c_ulong), "CallNextHookEx": (c_size_t, P, c_int, W.WPARAM, W.LPARAM)})
 _declare(gdi32, {"CreateDIBSection": (P, P, P, c_uint, P, P, c_ulong)})
 _declare(kernel32, {"GetModuleHandleW": (P, c_wchar_p)})
@@ -138,13 +138,14 @@ class Sheet:
 
     def __init__(self, x, y, width, height, paint=None, level=1.0, pixels=None):
         self.at, self.size, self.level = (x, y), (width, height), level
-        # layered, see-through for the mouse, on top, not in the taskbar, never in use
-        self.hwnd = user32.CreateWindowExW(0x80000 | 0x20 | 0x8 | 0x80 | 0x08000000, "STATIC", None, 0x80000000, x, y, width, height, None, None, None, None)
+        style = 0x20 | 0x8 | 0x80 | 0x08000000  # see-through for the mouse, on top, not in the taskbar, never in use
+        self.hwnd = user32.CreateWindowExW(style, "STATIC", None, 0x80000000, x, y, width, height, None, None, None, None)
         if not self.hwnd:
             raise OSError("no window")
-        if not FILMED and not user32.SetWindowDisplayAffinity(self.hwnd, 0x11):  # an older Windows cannot leave them out of images
+        if not FILMED and not user32.SetWindowDisplayAffinity(self.hwnd, 0x11):
             user32.DestroyWindow(self.hwnd)
             raise OSError("the drawings would be in every image")
+        user32.SetWindowLongPtrW(self.hwnd, -20, style | 0x80000)  # see-through for the eye: only now, or Windows 10 refuses the line above
         self.dc, bits = gdi32.CreateCompatibleDC(None), P()
         info = BitmapInfo(40, width, -height, 1, 32)
         self.bitmap = gdi32.CreateDIBSection(self.dc, byref(info), 0, byref(bits), None, 0)
