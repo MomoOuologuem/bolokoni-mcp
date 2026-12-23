@@ -21,6 +21,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: "3.13"}
+      - name: Put away the welcome pages of a new Windows
+        run: |
+          $k = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\wsl.exe'
+          New-Item -Force -Path $k | Out-Null
+          Set-ItemProperty $k Debugger 'systray.exe'
+          Get-Process WWAHost, wsl -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep 1
       - run: node --version; npm --version; python .github/npm_try.py desktop notepad
 
   linux:

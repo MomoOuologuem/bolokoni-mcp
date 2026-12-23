@@ -1,6 +1,7 @@
 """Uses the package downloaded from npm as an assistant would: npm_try.py start | npm_try.py desktop APPLICATION"""
 import json, os, subprocess, sys, tempfile, time
 WINDOWS = sys.platform == "win32"
+sys.stdout.reconfigure(encoding="utf-8")
 PHRASE = "Le Mali sera au Top de sa technologie. Bolok\u0254ni b\u025b baara k\u025b"
 command = (["cmd", "/c"] if WINDOWS else []) + ["npx", "-y", "bolokoni-mcp"]
 empty = tempfile.mkdtemp()
