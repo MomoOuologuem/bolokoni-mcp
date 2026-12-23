@@ -39,11 +39,21 @@ The pointer glides to its target, so you can follow what is happening. If you to
 
 ## Install
 
+Bolokoni is written in Python (3.9 or later). The short way is npm, with [Node.js](https://nodejs.org) 18 or later: nothing to download by hand, the assistant starts it with this command.
+
+```bash
+npx -y bolokoni-mcp
+```
+
+It looks for Python itself. On its own the command shows nothing: it waits for an assistant ([connect one](#connect-it-to-claude-desktop)). `npx` takes the newest version when it starts: write `bolokoni-mcp@0.3.0` to stay on one.
+
+Without Node.js, take the source. The examples below use `/path/to/bolokoni-mcp` for the folder you get.
+
 ```bash
 git clone https://github.com/MomoOuologuem/bolokoni-mcp.git
 ```
 
-The examples below use `/path/to/bolokoni-mcp` for the folder you get.
+Then prepare your system:
 
 ### macOS
 
@@ -78,6 +88,21 @@ Add this to `claude_desktop_config.json` (**Settings > Developer > Edit Config**
 {
   "mcpServers": {
     "bolokoni": {
+      "command": "npx",
+      "args": ["-y", "bolokoni-mcp"]
+    }
+  }
+}
+```
+
+On Windows, `npx` is started through `cmd`: `"command": "cmd"` and `"args": ["/c", "npx", "-y", "bolokoni-mcp"]`.
+
+If you took the source, name Python and the file instead. On macOS and Linux:
+
+```json
+{
+  "mcpServers": {
+    "bolokoni": {
       "command": "/usr/bin/python3",
       "args": ["/path/to/bolokoni-mcp/bolokoni.py"]
     }
@@ -85,17 +110,12 @@ Add this to `claude_desktop_config.json` (**Settings > Developer > Edit Config**
 }
 ```
 
-On Windows, use `python` instead of `/usr/bin/python3` and a Windows path:
+On Windows: `"command": "python"` and `"args": ["C:\\path\\to\\bolokoni-mcp\\bolokoni.py"]`.
 
-```json
-{
-  "mcpServers": {
-    "bolokoni": {
-      "command": "python",
-      "args": ["C:\\path\\to\\bolokoni-mcp\\bolokoni.py"]
-    }
-  }
-}
+In Claude Code, one line is enough (on Windows, write `cmd /c npx` instead of `npx`):
+
+```bash
+claude mcp add bolokoni -- npx -y bolokoni-mcp
 ```
 
 Any other MCP client that starts local servers can use the same command. Then ask for what you want, without naming the tool: "Open Files and tell me what is in Downloads."
@@ -110,6 +130,7 @@ Optional environment variables:
 | `BOLOKONI_JPEG_QUALITY` | `0.6` (macOS), `0.7` (Windows), `70` (Linux) | Quality of screenshots: 0 to 1 on macOS and Windows, 1 to 100 on Linux |
 | `BOLOKONI_SETTLE` | `0.3`, `0.4` (Linux) | Seconds to wait before the screenshot that follows an action |
 | `BOLOKONI_GLIDE` | `0.35`, `0.6` (Linux) | Longest pointer movement, in seconds; `0` jumps |
+| `BOLOKONI_PYTHON` | the first that suits | With `npx`: the Python that runs Bolokoni, for example `/usr/bin/python3` |
 | `BOLOKONI_IDLE_CLOSE` | `120` | Linux: seconds without use before screen sharing stops |
 | `BOLOKONI_ACCESSIBILITY` | `on` | Linux: `off` leaves the accessibility support of the session as it is |
 | `BOLOKONI_CONSENT_WAIT` | `50` | KDE Plasma: seconds to wait for your answer in the "Remote Control" window |
@@ -284,7 +305,7 @@ Unit tests for the pure logic (normalization, element matching) — no desktop n
 python3 tests/test_agents.py
 ```
 
-Several agents: turns, messages, tasks, and two real servers side by side. It does not touch your desktop either. `tests/test_workflow.py` does the same for `run_sequence`, `tests/test_typing.py` for the way text is typed on Windows, against imitations of real applications, and `tests/test_linux.py` for what is particular to Linux.
+Several agents: turns, messages, tasks, and two real servers side by side. It does not touch your desktop either. `tests/test_workflow.py` does the same for `run_sequence`, `tests/test_typing.py` for the way text is typed on Windows, against imitations of real applications, `tests/test_linux.py` for what is particular to Linux, and `tests/test_npm.py` for the npm package.
 
 ```bash
 python tests/live_windows.py basics web
