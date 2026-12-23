@@ -189,6 +189,12 @@ class Faithful(Typing):
         with self.assertRaisesRegex(RuntimeError, "Enter was not pressed"):  # not the command that was meant
             self.types(Console(), "dir /b\n")
 
+        class Again(Console):  # the same command, right, is a line above
+            def shows(self):
+                return "C:\\> dir /b\nnote.txt\n" + super().shows()
+        with self.assertRaisesRegex(RuntimeError, "Enter was not pressed"):
+            self.types(Again(), "dir /b\n")
+
     def test_console_that_opens(self):
         """It shows what was typed once it is ready. Its keys wait for it, in their order."""
         for ready in (0.4, 1.5, 60):
@@ -200,13 +206,16 @@ class Faithful(Typing):
             self.assertNotIn("Check it", self.types(Opens(), "echo Le Mali sera au Top de sa technologie> note.txt\n"))
 
     def test_password_in_a_console(self):
-        class Asks(Field):
-            window = "ConsoleWindowClass"
+        for shows in (lambda n: "Password: ", lambda n: "Password: " + "*" * n, lambda n: "C:\\> connexion motdepasse.txt\nPassword: "[:40 + n]):  # its question may still be coming
+            class Asks(Field):
+                window = "ConsoleWindowClass"
 
-            def shows(self):
-                return "Password: "
-        self.assertNotIn("Check it", self.types(Asks(), "motdepasse\n"))
-        self.assertNotIn("Check it", self.types(Asks(), "motdepasse"))
+                def shows(self):
+                    return shows(len(self.text))
+            for text in ("motdepasse\n", "motdepasse"):
+                said = self.types(Asks(), text)
+                self.assertNotIn("Check it", said)
+                self.assertIn("does not show it", said)
 
 
 class Lossy(Typing):

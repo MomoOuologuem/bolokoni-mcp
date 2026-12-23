@@ -357,6 +357,7 @@ class Writing:
         self.page, self.silent = kind.startswith(("Chrome_", "Mozilla")), kind.startswith("Mozilla")  # see new_lines
         self.lines = w.many_lines()  # is it sure that this field shows its line breaks?
         self.hurt = self.proved = self.joined = self.parts = False  # it has lost letters; has shown some; has not shown a line break; tells one paragraph at a time
+        self.hidden = False  # a console that does not show what is typed
 
     def run(self):
         while self.done < len(self.text):
@@ -377,7 +378,8 @@ class Writing:
                 self.follow()
         nap(0.06)
         w.digested()  # it may have stopped for a moment, for instance to load the letters of another script
-        return "" if self.text.endswith("\n") else self.trouble(self.text)
+        said = "" if self.text.endswith("\n") else self.trouble(self.text)
+        return said or (" The console does not show it, as when it asks for a password." if self.hidden else "")
 
     def enter(self, breaks, was):
         """Line breaks. The last ones often send: not if the text went elsewhere.
@@ -471,29 +473,42 @@ class Writing:
 
     def trouble(self, text):
         """Did the field get what was typed? A word for the assistant if not. The last line tells, unless letters were lost before."""
-        last = re.split("[\n\t]", text)[-1][-60:]  # a tab may lead to another field, or cell
-        want = text if self.hurt and not self.parts and "\t" not in text else last
-        plain = lambda v: " ".join(flat(v or "").replace("\n", "").split())
+        last = re.split("[\n\t]", text)[-1]  # a tab may lead to another field, or cell
+        want = text if self.hurt and not self.parts and "\t" not in text else last[-60:]
         if self.held is None or not want:
             return ""
-        end = time.monotonic() + (3 if self.console else 0.5)  # the application may be a little late, and a console that opens much more
+        began, held = time.monotonic(), plain(self.held)
         while True:
             now = field_text(len(want) + 400)
             if now is None:
                 return ""
-            if plain(want) in plain(now):
+            now = plain(now)
+            since = now.rpartition(held[-40:])[2] if held else now  # what a console shows more than before
+            if plain(want) in (since if self.console and plain(want) in held else now):
                 return " Check it: some line breaks are missing." if self.joined and (self.lines or not self.page) else ""
-            if time.monotonic() > end:
+            late = time.monotonic() - began  # the application may be a little late, and a console that opens much more
+            if self.console and late > 0.5 and not in_part(since, plain(last)):
+                self.hidden = True  # it asks for a password; or it is busy, and takes the keys later, in their order
+                return ""
+            if late > (3 if self.console else 0.5):
                 break
             nap(0.06)
-        if self.console and field_text() == self.held:  # a password shows nothing; and a console that is busy takes the keys later, in their order
-            return ""
-        wrong = next((x for x in want.split("\n") if plain(x) not in plain(now)), want)
+        wrong = next((x for x in want.split("\n") if plain(x) not in now), want)
         return f" Check it: the field does not show {wrong[-60:]!r}."
 
 
 def flat(s):
     return s.replace("\u00a0", " ").replace("\u202f", " ").replace("\u2019", "'").replace("\u2018", "'")
+
+
+def plain(s):
+    """In one line, with single spaces."""
+    return " ".join(flat(s or "").replace("\n", "").split())
+
+
+def in_part(shows, said):
+    """Is there at least a part of what was typed in what a console shows since? For a password it shows nothing, or stars."""
+    return any(said[i:i + 3] in shows for i in range(max(1, len(said) - 2))) or bool(shows.strip()) and lost(shows.strip(), said, False)
 
 
 def before(most=120):
