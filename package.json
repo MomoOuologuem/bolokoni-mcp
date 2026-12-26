@@ -35,6 +35,7 @@
     "bin/bolokoni-mcp.js",
     "bolokoni.py",
     "bolokoni_mcp/*.py",
+    "bolokoni_mcp/bolokoni.icns",
     "SECURITY.md"
   ],
   "engines": {

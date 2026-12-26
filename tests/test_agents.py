@@ -367,7 +367,7 @@ class Processes(Base):
         self.assertEqual((st["seq"], st["agents"]), (4, {}))  # everyone left
 
     def test_two_real_servers(self):
-        env = {**os.environ, "BOLOKONI_STATE_DIR": self.dir, "BOLOKONI_OVERLAY": "off", "BOLOKONI_LANG": "nqo",
+        env = {**os.environ, "BOLOKONI_STATE_DIR": self.dir, "BOLOKONI_OVERLAY": "off", "BOLOKONI_LANG": "nqo", "BOLOKONI_APP": "off",
                "PYTHONIOENCODING": "cp1252"}  # as on Windows
         env.pop("BOLOKONI_AGENT", None)
         ps = [subprocess.Popen([sys.executable, LAUNCHER], env=env, encoding="utf-8", stdin=subprocess.PIPE,

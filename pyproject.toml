@@ -32,5 +32,8 @@ bolokoni-mcp = "bolokoni_mcp.__main__:main"
 [tool.setuptools]
 packages = ["bolokoni_mcp"]
 
+[tool.setuptools.package-data]
+bolokoni_mcp = ["bolokoni.icns"]
+
 [tool.setuptools.dynamic]
 version = { attr = "bolokoni_mcp.__version__" }

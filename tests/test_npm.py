@@ -26,13 +26,13 @@ class Package(unittest.TestCase):
         p = subprocess.run([NPM, "pack", "--dry-run", "--json"], cwd=ROOT, capture_output=True, text=True, timeout=60)
         held = {f["path"] for f in json.loads(p.stdout)[0]["files"]}
         modules = {"bolokoni_mcp/" + os.path.basename(f) for f in glob.glob(os.path.join(ROOT, "bolokoni_mcp", "*.py"))}
-        self.assertEqual(held, modules | {"package.json", "bin/bolokoni-mcp.js", "bolokoni.py", "README.md", "SECURITY.md", "LICENSE"})
+        self.assertEqual(held, modules | {"bolokoni_mcp/bolokoni.icns", "package.json", "bin/bolokoni-mcp.js", "bolokoni.py", "README.md", "SECURITY.md", "LICENSE"})
 
 
 @unittest.skipUnless(NODE, "Node.js is not installed")
 class Launcher(unittest.TestCase):
     def start(self, asked="", command=(NODE, LAUNCHER), cwd=None, **env):
-        return subprocess.run(command, input=asked, capture_output=True, text=True, encoding="utf-8", timeout=100, cwd=cwd, env={**os.environ, **env})
+        return subprocess.run(command, input=asked, capture_output=True, text=True, encoding="utf-8", timeout=100, cwd=cwd, env={**os.environ, "BOLOKONI_APP": "off", **env})
 
     def answers(self, p):
         got = [json.loads(line) for line in p.stdout.splitlines()]

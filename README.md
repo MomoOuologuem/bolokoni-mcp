@@ -58,7 +58,13 @@ Then prepare your system:
 
 ### macOS
 
-Nothing else to install: it needs only Python 3.9 or later. Then open **System Settings > Privacy & Security** and allow the application that starts the server (Claude Desktop, for example) in both **Accessibility** and **Screen Recording**. Restart that application.
+Nothing else to install: it needs only Python 3.9 or later. macOS has to allow two things: **Accessibility**, to click, type and read the names of buttons, and **Screen Recording**, to see the screen.
+
+[Connect Bolokoni](#connect-it-to-claude-desktop) first, then ask your assistant: "check the permissions of Bolokoni". macOS asks you, in the name of **Bolokɔni** (a white arrow on green). Open **System Settings > Privacy & Security** and turn on **Bolokɔni** in both lists: **Accessibility**, and **Screen Recording** (its name is **Screen & System Audio Recording** since macOS 15). If macOS offers to quit and reopen it, choose **Later**. Then go on: there is nothing to restart, and one yes is enough for all your assistants. If yours still says that something is missing, restart it.
+
+- **Why "Bolokɔni" and not your assistant?** macOS allows programs, not scripts. Claude Desktop, among others, leaves each server to itself: macOS would then ask for `python3` or `node`, that is for everything they ever run. So Bolokoni makes a small application on your Mac, `~/Library/Application Support/bolokoni/Bolokɔni.app`, and goes on inside it. It does without when the program that starts it already has both permissions, as a terminal may.
+- **Keep the source out of Documents, Desktop and Downloads**, if you took it: macOS guards these folders, and an assistant may not be able to start a server from there.
+- **To take it back**, turn the two switches off. Deleting the application is not enough: macOS remembers it, so that you do not have to allow it again after an update. The folder `~/Library/Application Support/bolokoni` holds everything Bolokoni keeps on your Mac.
 
 ### Linux
 
@@ -132,6 +138,7 @@ Optional environment variables:
 | `BOLOKONI_SETTLE` | `0.3`, `0.4` (Linux) | Seconds to wait before the screenshot that follows an action |
 | `BOLOKONI_GLIDE` | `0.35`, `0.6` (Linux) | Longest pointer movement, in seconds; `0` jumps |
 | `BOLOKONI_PYTHON` | the first that suits | With `npx`: the Python that runs Bolokoni, for example `/usr/bin/python3` |
+| `BOLOKONI_APP` | `on` | macOS: `off` does without the application "Bolokɔni". macOS then asks for the program that starts the server |
 | `BOLOKONI_IDLE_CLOSE` | `120` | Linux: seconds without use before screen sharing stops |
 | `BOLOKONI_ACCESSIBILITY` | `on` | Linux: `off` leaves the accessibility support of the session as it is |
 | `BOLOKONI_CONSENT_WAIT` | `50` | KDE Plasma: seconds to wait for your answer in the "Remote Control" window |
@@ -191,7 +198,7 @@ Optional environment variables:
 
 **`listen`** — Hear one sentence spoken in Bamanankan (macOS), see [Voice](#voice).
 
-**`check_permissions`** — Check Accessibility / Screen Recording permissions (macOS). Windows asks for none: there it is the same as `status`.
+**`check_permissions`** — Check that macOS allows Bolokoni to act and to see the screen. If not, macOS asks you, and the assistant can tell you what to turn on. Windows asks for nothing: there it is the same as `status`.
 
 **`status`** — Session state: platform, permissions, lock state, screen size, server version.
 
@@ -241,7 +248,7 @@ On macOS, you can give your orders aloud in Bamanankan. Ask the assistant in the
 
 - **Nothing is installed until you ask for it.** The first time, the assistant tells you what is needed: one download of about 480 MB. If you agree, it goes to `~/Library/Application Support/bolokoni/voice`. Delete that folder to remove the voice. While you use it, it takes about 1 GB of memory, given back after ten minutes without an order.
 - **Your voice stays on your Mac.** It is understood there, without the Internet, by [soloni](https://huggingface.co/RobotsMali/soloni-114m-tdt-ctc-v3), a model made by RobotsMali (licence CC BY 4.0). The sound is erased as soon as it is understood; only the text goes to the assistant.
-- **macOS asks you once** if "Bolokɔni" may use the microphone. This is a small application that Bolokoni makes on your Mac, because macOS gives the microphone to applications only. It rings when it opens the microphone and when it closes it. After an update that changes it, macOS asks again.
+- **macOS asks you once** if "Bolokɔni" may use the microphone. This is a second small application that Bolokoni makes on your Mac, which only records. It rings when it opens the microphone and when it closes it.
 - **It makes mistakes.** On the public test of the model, one word in three is wrong. Short orders do better: in a first trial, with one person in a quiet room, 18 orders out of 20 were understood, 2 had to be said again, and none was taken for another. The assistant is told to say what it understood, to ask again when it is not sure, and to wait for your yes in the chat before it sends, pays or erases anything.
 - **Speak close to the Mac**, alone, and stop for a second at the end. Other voices in the room are its main difficulty: it cannot tell yours from them. Esc closes the microphone.
 
@@ -322,7 +329,7 @@ Unit tests for the pure logic (normalization, element matching) — no desktop n
 python3 tests/test_agents.py
 ```
 
-Several agents: turns, messages, tasks, and two real servers side by side. It does not touch your desktop either. `tests/test_workflow.py` does the same for `run_sequence`, `tests/test_typing.py` for the way text is typed on Windows, against imitations of real applications, `tests/test_voice.py` for the voice, without opening the microphone, `tests/test_linux.py` for what is particular to Linux, and `tests/test_npm.py` for the npm package.
+Several agents: turns, messages, tasks, and two real servers side by side. It does not touch your desktop either. `tests/test_workflow.py` does the same for `run_sequence`, `tests/test_typing.py` for the way text is typed on Windows, against imitations of real applications, `tests/test_access.py` for the permissions of macOS, without asking for any, `tests/test_voice.py` for the voice, without opening the microphone, `tests/test_linux.py` for what is particular to Linux, and `tests/test_npm.py` for the npm package.
 
 ```bash
 python tests/live_windows.py basics web

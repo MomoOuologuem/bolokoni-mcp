@@ -12,8 +12,9 @@ Speed features:
   * `screenshot_after`: any action tool can return a fresh screenshot
   * `zoom`: full-resolution crop of a region, to read small text
 
-The app that launches this server (for example Claude Desktop) needs macOS permissions:
-System Settings > Privacy & Security > Accessibility AND Screen Recording.
+macOS has to allow it in System Settings > Privacy & Security > Accessibility AND Screen
+Recording. access.py says in whose name: the program that starts this server if it is
+already allowed, or else an application of its own, "Bolokɔni".
 """
 
 from __future__ import annotations
@@ -43,7 +44,7 @@ JPEG_QUALITY = float(os.environ.get("BOLOKONI_JPEG_QUALITY", "0.6"))
 SETTLE = float(os.environ.get("BOLOKONI_SETTLE", "0.3"))
 GLIDE = float(os.environ.get("BOLOKONI_GLIDE", "0.35"))  # longest pointer movement, in seconds
 
-from . import __version__ as SERVER_VERSION, i18n, voice  # noqa: E402
+from . import __version__ as SERVER_VERSION, access, i18n, voice  # noqa: E402
 from .util import ZoomView, norm, match_elements, site  # noqa: E402
 from .agents import AGENT_TOOLS, INSTRUCTIONS as AGENT_INSTRUCTIONS, Coordinator, state_dir, with_agent_tools  # noqa: E402
 from .workflow import SequenceEngine  # noqa: E402
@@ -278,8 +279,7 @@ def _capture_fallback(width):
         r = subprocess.run(["/usr/sbin/screencapture", "-x", "-C", "-t", "jpg", path],
                            capture_output=True, text=True, timeout=20)
         if r.returncode:
-            raise RuntimeError("screen capture failed (Screen Recording permission?) "
-                               + (r.stderr.strip() or ""))
+            raise RuntimeError(f"screen capture failed: {r.stderr.strip()}")
         subprocess.run(["/usr/bin/sips", "--resampleWidth", str(width), "-s", "formatOptions",
                         str(int(JPEG_QUALITY * 100)), path], check=True, capture_output=True, timeout=20)
         out = subprocess.run(["/usr/bin/sips", "-g", "pixelWidth", "-g", "pixelHeight", path],
@@ -296,7 +296,19 @@ def _img_content(jpeg, text):
             {"type": "text", "text": text}]
 
 
+_seen = False
+
+
+def _need_sight():
+    """Without this permission the image holds the desktop and no window: refuse it, or it would be taken for the truth."""
+    global _seen
+    _seen = _seen or CGPreflightScreenCaptureAccess()  # macOS takes 50 ms to answer
+    if not _seen:
+        raise RuntimeError(access.refused())
+
+
 def t_screenshot(args):
+    _need_sight()
     pw, ph = screen_points()
     max_w = int(args.get("max_width") or MAX_WIDTH)
     quality = float(args.get("quality") or JPEG_QUALITY)
@@ -356,9 +368,7 @@ def _draw_highlights(img, sx, sy):
     Returns (new_image, [description lines]). Boxes are drawn in screenshot
     pixels; element boxes come from the accessibility tree in screen points.
     """
-    if not AXIsProcessTrusted():
-        raise RuntimeError("highlight needs the Accessibility permission")
-
+    _need_access()
     app = _front()
     if not app or _is_host(app):
         raise RuntimeError("highlight skipped: the foreground application is the assistant itself "
@@ -415,9 +425,10 @@ def t_zoom(args):
     x0, y0, x1, y1 = (float(v) for v in args["region"])
     if x1 <= x0 or y1 <= y0:
         raise ValueError("region must be [x0, y0, x1, y1] with x1>x0 and y1>y0")
+    _need_sight()
     img = CGDisplayCreateImage(CGMainDisplayID())
     if not img:
-        raise RuntimeError("native capture unavailable (Screen Recording permission?)")
+        raise RuntimeError("the screen cannot be captured now")
     try:
         pw, _ = screen_points()
         k = CGImageGetWidth(img) / pw  # image pixels per point (2 on Retina)
@@ -491,6 +502,7 @@ def _glide(p):
 
 
 def t_click(args):
+    _need_access()
     p = _pt(args["x"], args["y"])
     button = args.get("button", "left")
     count = max(1, min(int(args.get("clicks", 1)), 3))
@@ -511,11 +523,13 @@ def _click_at(p, button="left", clicks=1, flags=0):
 
 
 def t_move(args):
+    _need_access()
     _glide(_pt(args["x"], args["y"]))
     return f"moved to ({args['x']},{args['y']})"
 
 
 def t_drag(args):
+    _need_access()
     a, b = _pt(args["from_x"], args["from_y"]), _pt(args["to_x"], args["to_y"])
     button = args.get("button", "left")
     down, up, dragged, btn = _BUTTONS[button]
@@ -534,6 +548,7 @@ def t_drag(args):
 
 
 def t_scroll(args):
+    _need_access()
     if "x" in args and "y" in args:
         _glide(_pt(args["x"], args["y"]))
         time.sleep(0.02)
@@ -651,6 +666,7 @@ def _combo(combo):
 
 def t_key(args):
     """Press a key or combo like 'cmd+c', 'cmd+shift+4', 'return', 'f5'."""
+    _need_access()
     combo = args["keys"].strip()
     repeat = max(1, min(int(args.get("repeat", 1)), 100))
     mods, code, key = _combo(combo)
@@ -700,6 +716,7 @@ def t_hotkey(args):
 
 
 def t_type(args):
+    _need_access()
     text = args["text"]
     delay = float(args.get("char_delay", 0.004))
     _guard_self()
@@ -1064,26 +1081,23 @@ def t_listen(args):
     return _voice().listen(args)
 
 
+def _state():
+    act, see = access.state()
+    return {"accessibility": act, "screen_recording": see, "allowed_as": access.program()[0],
+            "screen_locked": _screen_locked(), "screen_points": screen_points(), "version": SERVER_VERSION}
+
+
 def t_permissions(args):
-    return json.dumps({
-        "accessibility": bool(AXIsProcessTrusted()),
-        "screen_recording": bool(CGPreflightScreenCaptureAccess()),
-        "screen_locked": _screen_locked(),
-        "screen_points": screen_points(),
-        "version": SERVER_VERSION,
-    })
+    """What macOS allows. What is missing, macOS asks the user at once."""
+    state = _state()
+    if not (state["accessibility"] and state["screen_recording"]):
+        state["to_do"] = access.refused()
+    return json.dumps(state, ensure_ascii=False)
 
 
 def t_status(args):
     """Session state: permissions, lock state, screen size, server version."""
-    return json.dumps({
-        "platform": "darwin",
-        "accessibility": bool(AXIsProcessTrusted()),
-        "screen_recording": bool(CGPreflightScreenCaptureAccess()),
-        "screen_locked": _screen_locked(),
-        "screen_points": screen_points(),
-        "version": SERVER_VERSION,
-    })
+    return json.dumps({"platform": "darwin", **_state()}, ensure_ascii=False)
 
 
 # ---------------------------------------------- interface and windows ----
@@ -1227,12 +1241,11 @@ _name_lists = {}
 
 
 def _need_access():
+    """Before acting or reading the interface. Without this permission macOS drops clicks and keys, and does not say so."""
     if _screen_locked():
         raise RuntimeError("the screen is locked: ask the user to unlock the Mac")
     if not AXIsProcessTrusted():
-        raise RuntimeError("reading the interface needs the Accessibility permission. Ask the user to allow the "
-                           "application that runs this assistant in System Settings > Privacy & Security > "
-                           "Accessibility, then to restart it. Meanwhile, screenshot still works.")
+        raise RuntimeError(access.refused())
 
 
 class App:
@@ -1331,21 +1344,11 @@ def _guard_consent(p):
                 return
 
 
-_host = {"pid": None}
-
-
 def _is_host(app):
     """True for the application that runs the assistant: it must not operate itself."""
     if not app or os.environ.get("BOLOKONI_ALLOW_SELF"):
         return False
-    if _host["pid"] is None:
-        try:
-            f = ctypes.CDLL(None).responsibility_get_pid_responsible_for_pid
-            f.argtypes, f.restype = [c_int32], c_int32
-            _host["pid"] = f(os.getpid())
-        except AttributeError:
-            _host["pid"] = 0
-    return app.pid == _host["pid"] or app.bid.startswith("com.anthropic.claude")
+    return app.pid in access.above() or app.bid.startswith("com.anthropic.claude")
 
 
 _target = None  # last application other than the assistant's own that was in front
@@ -1470,7 +1473,7 @@ def t_list_windows(args):
         names = {a.pid: a.name for a in _apps() if a.regular}
         rows = [f"  {names[w['pid']]} - {w['title']}" for w in _screen_windows()
                 if w["layer"] == 0 and w["pid"] in names and w["alpha"] > 0 and min(w["box"][2:]) > 40]
-        return ("\n".join(rows) or "no window on screen") + "\n(Accessibility is not allowed: window actions will not work.)"
+        return ("\n".join(rows) or "no window on screen") + "\n(Accessibility is not allowed: only the windows in sight are listed.)"
     return "\n".join(("* " if w["on"] else "  ") + _line(w) for w in _windows()) or "no window is open"
 
 
@@ -2183,6 +2186,7 @@ def _press_behind(app, combo):
 
 
 def _look_behind(w, args):
+    _need_sight()
     box = w["node"].box()
     same = [s for s in _screen_windows() if s["pid"] == w["app"].pid and s["layer"] == 0]
     # a browser adds its name and the profile to the title it gives to Accessibility
@@ -2488,7 +2492,8 @@ TOOLS = {
     "clipboard_read": (t_clipboard_read, "Read the clipboard text.", {}, [], True, False),
     "clipboard_write": (t_clipboard_write, "Set the clipboard text.", {"text": {"type": "string"}}, ["text"], False, False),
     "listen": (t_listen, *voice.TOOL, [], False, False),
-    "check_permissions": (t_permissions, "Check Accessibility / Screen Recording permissions.", {}, [], True, False),
+    "check_permissions": (t_permissions, "Check that macOS allows Bolokoni to act (Accessibility) and to see the screen (Screen "
+                                         "Recording). If not, macOS asks the user, and to_do says what to tell them.", {}, [], True, False),
     "status": (t_status, "Session state: platform, permissions, lock state, screen size, server version.", {}, [], True, False),
     "batch": (t_batch, "Run several actions in ONE call, then return a screenshot (default). Each item is "
                        "{\"action\": <tool name>, ...its arguments}, e.g. [{\"action\":\"click\",\"x\":10,\"y\":20},"
@@ -2575,10 +2580,52 @@ def _write(msg):
     sys.stdout.flush()
 
 
+_hello, _unread = None, b""  # how the assistant introduced itself, and what it has sent since the request under way
+
+
+def _requests():
+    """The lines that the assistant sends, one by one."""
+    global _unread
+    while True:
+        line, end, rest = _unread.partition(b"\n")
+        if end:
+            _unread = rest
+            yield line
+            continue
+        more = os.read(0, 1 << 16)
+        if not more:
+            if line:
+                _unread = b""
+                yield line
+            return
+        _unread += more
+
+
+def _start_afresh(line):
+    """Answer this request in a new process, which macOS lets do what the user has allowed since this one started."""
+    views = {**COORD.views, COORD.current: _save_view()} if COORD.current else {}
+    access.start_afresh({"hello": _hello, "since": COORD.since, "tab": _tab,
+                         "views": {who: [v[0], None, v[2], v[3]] for who, v in views.items()},  # an App cannot be written
+                         "unread": (line + b"\n" + _unread).decode("utf-8", "surrogateescape")})
+
+
+def _take_over():
+    """Go on with what the process before this one knew."""
+    global _hello, _tab, _unread
+    known = access.left()
+    if known:
+        _hello, _tab = known["hello"], known["tab"]
+        COORD.hello(_hello)
+        COORD.views, COORD.since = known["views"], known["since"]  # Esc may have been pressed in between
+        _unread = known["unread"].encode("utf-8", "surrogateescape")
+
+
 def _handle(req):
+    global _hello
     method = req.get("method")
     if method == "initialize":
-        COORD.hello(req.get("params"))
+        _hello = req.get("params")
+        COORD.hello(_hello)
         return {
             "protocolVersion": req.get("params", {}).get("protocolVersion", "2025-06-18"),
             "capabilities": {"tools": {"listChanged": False}},
@@ -2610,14 +2657,19 @@ def _handle(req):
 
 def main():
     _layout_map()  # warm up
-    for line in sys.stdin:
-        line = line.strip()
-        if not line:
+    _take_over()
+    for line in _requests():
+        if not line.strip():
             continue
         try:
             req = json.loads(line)
-        except json.JSONDecodeError:
+        except ValueError:
             continue
+        if req.get("method") == "tools/call" and not COORD.stopped() and access.allowed_since():
+            try:
+                _start_afresh(line)
+            except OSError as e:
+                print(f"bolokoni: restart the assistant for macOS to let Bolokoni work ({e})", file=sys.stderr)
         rid = req.get("id")
         try:
             res = _handle(req)
