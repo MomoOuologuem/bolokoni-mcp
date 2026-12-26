@@ -373,8 +373,12 @@ class Coordinator:
         except (OSError, ValueError):
             return 0.0
 
+    def stopped(self):
+        """Has the user pressed Esc, without having asked to go on since?"""
+        return self._stop_time() > self.since
+
     def _refuse_if_stopped(self):
-        if self._stop_time() > self.since:
+        if self.stopped():
             raise AgentError(STOPPED)
 
     def _interruptible(self, tool, args):

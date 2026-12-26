@@ -13,6 +13,8 @@ def main():
     for stream in (sys.stdin, sys.stdout):
         stream.reconfigure(encoding="utf-8")
     if sys.platform == "darwin":
+        from .access import move_in
+        move_in()  # where macOS lets it work: may go on in another process, and not come back
         from .macos import main as run
     elif sys.platform == "win32":
         from .windows import main as run

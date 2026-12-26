@@ -33,6 +33,7 @@ import threading
 import time
 import unicodedata
 
+from .access import make_app
 from .agents import file_lock, pid_alive, replace
 from .i18n import to_nko
 
@@ -282,24 +283,10 @@ def recorder_made(folder):
 
 
 def make_recorder(folder, lang="en"):
-    """The application that has the right to record. macOS knows it by its signature, new each time it is made."""
-    app, new = os.path.join(folder, RECORDER), os.path.join(folder, "new.app")
-    shutil.rmtree(new, ignore_errors=True)
-    subprocess.run(["/usr/bin/osacompile", "-l", "JavaScript", "-o", new, "-"], input=SCRIPT, text=True, encoding="utf-8",
-                   check=True, capture_output=True, timeout=60)
-    path = os.path.join(new, "Contents", "Info.plist")
-    with open(path, "rb") as f:
-        info = plistlib.load(f)
-    for key in [k for k in info if k.startswith("NS") and k.endswith("UsageDescription")]:
-        del info[key]  # a script may ask for everything, this one only for the microphone
-    info.update(CFBundleIdentifier="io.github.momoouologuem.bolokoni.voice", CFBundleName="Bolok\u0254ni", CFBundleDisplayName="Bolok\u0254ni",
-                LSUIElement=True, NSMicrophoneUsageDescription=WHY[lang], BolokoniMade=MADE)
-    with open(path, "wb") as f:
-        plistlib.dump(info, f)
-    subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", new], check=True, capture_output=True, timeout=60)
-    subprocess.run(["/usr/bin/codesign", "--verify", "--strict", new], check=True, capture_output=True, timeout=60)
-    shutil.rmtree(app, ignore_errors=True)
-    os.rename(new, app)
+    """The application that has the right to record, and asks for nothing but the microphone."""
+    make_app(os.path.join(folder, RECORDER), SCRIPT, {
+        "CFBundleIdentifier": "io.github.momoouologuem.bolokoni.voice", "CFBundleName": "Bolok\u0254ni", "CFBundleDisplayName": "Bolok\u0254ni",
+        "LSUIElement": True, "NSMicrophoneUsageDescription": WHY[lang], "BolokoniMade": MADE})
 
 
 # --------------------------------------------------------------- install ----

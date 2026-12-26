@@ -16,7 +16,7 @@ class Protocol(unittest.TestCase):
                  {"jsonrpc": "2.0", "id": 3, "method": "no/such/method"},
                  {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "no_such_tool"}}]
         p = subprocess.run([sys.executable, "-I", LAUNCHER], input="".join(json.dumps(m) + "\n" for m in asked),
-                           capture_output=True, text=True, timeout=60)
+                           capture_output=True, text=True, timeout=60, env={**os.environ, "BOLOKONI_APP": "off"})
         got = {m["id"]: m for m in map(json.loads, p.stdout.splitlines())}
         self.assertEqual(sorted(got), [1, 2, 3, 4], p.stderr)
         self.assertEqual(got[1]["result"]["serverInfo"]["name"], "bolokoni")
