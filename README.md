@@ -38,7 +38,19 @@ A green border breathes around the main screen, with the title "Bolokɔni is usi
 
 The pointer glides to its target, so you can follow what is happening. If you touch the mouse meanwhile, the click still lands where it was meant to.
 
-## Install
+## The application
+
+The shortest way, without a terminal: an application that holds the server, connects it to your assistants with a button (Claude Desktop, Claude Code, Codex, Cursor, VS Code, Gemini CLI, opencode, Windsurf), shows what macOS allows, and stops everything. Your assistant still does the thinking: the application has no AI of its own.
+
+| | Package | Holds Python |
+|---|---|---|
+| macOS 11 or later | `Bolokoni-…-mac-intel.dmg` or `Bolokoni-…-mac-apple-silicon.dmg` | yes |
+| Windows 10 or later | `Bolokoni-…-windows-setup.exe` | yes |
+| Debian, Ubuntu, Kali | `bolokoni_…_all.deb`, installed with `sudo apt install ./bolokoni_…_all.deb` | that of the system |
+
+Before it changes the settings of an assistant, it keeps a copy next to them, with a name that ends in `.before-bolokoni`. To build the packages yourself, see the top of [app/build.py](app/build.py).
+
+## Install by hand
 
 Bolokoni is written in Python (3.9 or later). The short way is npm, with [Node.js](https://nodejs.org) 18 or later: nothing to download by hand, the assistant starts it with this command.
 
@@ -123,6 +135,12 @@ In Claude Code, one line is enough (on Windows, write `cmd /c npx` instead of `n
 
 ```bash
 claude mcp add bolokoni -- npx -y bolokoni-mcp
+```
+
+The same in opencode, from version 2:
+
+```bash
+opencode mcp add --global bolokoni -- npx -y bolokoni-mcp
 ```
 
 Any other MCP client that starts local servers can use the same command. Then ask for what you want, without naming the tool: "Open Files and tell me what is in Downloads."
