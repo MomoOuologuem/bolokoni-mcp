@@ -85,6 +85,49 @@ class Json:
         return json.dumps(all_, indent=2, ensure_ascii=False) + "\n"
 
 
+class OpenCodeJson(Json):
+    """opencode has the program and its arguments in one list. Since its version 2 the servers may be one level lower, under
+    "servers". It still reads the first way, the only one that version 1 knows: that is what a new entry gets, unless the
+    file already uses the other."""
+
+    def __init__(self):
+        super().__init__("mcp")
+
+    def _places(self, all_):
+        """The tables that may hold the entry, the one for a new entry first."""
+        mcp = all_.get("mcp", {})
+        low = mcp.get("servers")
+        if low is None or isinstance(low, dict) and isinstance(low.get("type"), str):  # none, or a server with that name
+            return [mcp]
+        if not isinstance(low, dict):
+            raise Unreadable("mcp.servers")
+        return [low, mcp]
+
+    def get(self, text):
+        for place in self._places(self._load(text)):
+            if NAME in place:
+                entry = place[NAME]
+                on = isinstance(entry, dict) and entry.get("enabled") is not False and not entry.get("disabled")
+                return entry.get("command") if on else []
+        return None
+
+    def put(self, text, line):
+        all_ = self._load(text)
+        all_.setdefault("mcp", {})
+        places = self._places(all_)
+        place = next((p for p in places if NAME in p), places[0])
+        old = place.get(NAME)
+        kept = {k: v for k, v in (old if isinstance(old, dict) else {}).items() if k not in ("enabled", "disabled")}
+        place[NAME] = {**kept, "type": "local", "command": list(line)}
+        return self._dump(all_)
+
+    def drop(self, text):
+        all_ = self._load(text)
+        for place in self._places(all_):
+            place.pop(NAME, None)
+        return self._dump(all_)
+
+
 class Toml:
     """The settings of Codex. Python writes no TOML: only the lines of Bolokoni change, the others stay as they are."""
     HEAD = re.compile(r"""^\s*\[\s*mcp_servers\s*\.\s*["']?bolokoni["']?\s*(\.[^\]]+)?\]\s*(#.*)?$""")
@@ -214,6 +257,44 @@ class Client:
         self._write(self.kind.drop(self._read()))
 
 
+class OpenCode(Client):
+    """It reads opencode.json and opencode.jsonc together, and the second may have comments, which Bolokoni would lose."""
+    COMMENT = re.compile(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/', re.S)
+
+    def __init__(self, folder):
+        self.files = [os.path.join(folder, f) for f in ("opencode.json", "opencode.jsonc")]
+        super().__init__("opencode", self.files[0], OpenCodeJson(), folder)
+
+    def _choose(self):
+        """The file that already names Bolokoni, or else the first that can be changed without loss."""
+        fit = []
+        for self.path in self.files:
+            try:
+                text = self._read()
+                if re.search(r'"bolokoni"\s*:', self.COMMENT.sub(lambda m: m.group(1) or " ", text)):
+                    return
+                self.kind.get(text)
+                fit.append(self.path)
+            except Unreadable:
+                pass
+        self.path = (fit or self.files)[0]
+
+    def state(self, line=None):
+        self._choose()
+        return super().state(line)
+
+    def connect(self, line=None):
+        self._choose()
+        super().connect(line)
+
+    def disconnect(self):
+        for _ in self.files:  # it may be in both
+            self._choose()
+            super().disconnect()
+            if self.state() == "no":
+                break
+
+
 def clients(home=None):
     """Every assistant that Bolokoni knows how to connect."""
     home = home or os.path.expanduser("~")
@@ -234,6 +315,7 @@ def clients(home=None):
         Client("Cursor", at(".cursor", "mcp.json"), Json()),
         Client("VS Code", os.path.join(settings, "Code", "User", "mcp.json"), Json("servers", {"type": "stdio"})),
         Client("Gemini CLI", at(".gemini", "settings.json"), Json()),
+        OpenCode(at(".config", "opencode")),  # the same folder on every system
         Client("Windsurf", at(".codeium", "windsurf", "mcp_config.json"), Json()),
     ]
 

@@ -75,6 +75,57 @@ class Assistants(unittest.TestCase):
             self.assertRaises(clients.Unreadable, c.disconnect)
             self.assertEqual(self.read(c), text)
 
+    def test_opencode_both_ways(self):
+        other = {"type": "local", "command": ["x"]}
+        for before, where in (({}, ["mcp"]), ({"mcp": {"other": other}}, ["mcp"]), ({"mcp": {"servers": {"other": other}}}, ["mcp", "servers"]),
+                              ({"mcp": {"servers": other}}, ["mcp"]),  # a server with that name
+                              ({"mcp": {"servers": {}, "bolokoni": {"command": ["old"]}}}, ["mcp"])):  # changed where it is
+            with self.subTest(before):
+                c = self.write("opencode", json.dumps(before))
+                c.connect(WINDOWS)
+                self.assertEqual(c.state(WINDOWS), "yes")
+                place = json.loads(self.read(c))
+                for key in where:
+                    place = place[key]
+                self.assertEqual(place["bolokoni"], {"type": "local", "command": WINDOWS})
+                c.disconnect()
+                self.assertNotIn("bolokoni", self.read(c))
+                self.assertEqual("other" in self.read(c), "other" in json.dumps(before))
+
+    def test_opencode_turned_off(self):
+        for off in ({"enabled": False}, {"disabled": True}):
+            c = self.write("opencode", json.dumps({"mcp": {"bolokoni": {"type": "local", "command": LINE, "environment": {"A": "b"}, **off}}}))
+            self.assertEqual(c.state(LINE), "other")
+            c.connect(LINE)
+            self.assertEqual(json.loads(self.read(c))["mcp"]["bolokoni"], {"type": "local", "command": LINE, "environment": {"A": "b"}})
+
+    def test_opencode_two_files(self):
+        c = self.all["opencode"]
+        json_, jsonc = c.files
+        def put(path, text):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+        def get(path):
+            with open(path, encoding="utf-8") as f:
+                return f.read()
+        mine = '{\n  // "bolokoni": mine\n  "model": "https://a/b",\n}'
+        put(jsonc, mine)
+        c.connect(LINE)  # beside the comments, not over them
+        self.assertEqual((get(jsonc), c.state(LINE), c.path), (mine, "yes", json_))
+        put(json_, "{}")
+        ours = '{"mcp": {"bolokoni": {"type": "local", "command": %s}}}' % json.dumps(LINE)
+        put(jsonc, ours)
+        self.assertEqual((c.state(LINE), c.path), ("yes", jsonc))
+        put(json_, ours)
+        c.disconnect()
+        self.assertEqual((c.state(LINE), "bolokoni" in get(json_) + get(jsonc)), ("no", False))
+        kept = '{"mcp": {"bolokoni": {"command": ["x"]}}} // mine'
+        put(jsonc, kept)
+        self.assertEqual(c.state(LINE), "unreadable")
+        self.assertRaises(clients.Unreadable, c.connect, LINE)
+        self.assertEqual(get(jsonc), kept)
+
     def test_toml_keeps_the_rest(self):
         before = ('model = "x"  # mine\nlist = [\n  "[mcp_servers.bolokoni]",\n]\n\n[mcp_servers.bolokoni]\ncommand = "old"\nargs = [\n  "a]",\n  "b",\n]\n'
                   'startup_timeout_sec = 60\n\n[mcp_servers.bolokoni.env]\nBOLOKONI_LANG = "bm"\n\n[mcp_servers.other]\ncommand = "z"\n')

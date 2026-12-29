@@ -40,7 +40,7 @@ The pointer glides to its target, so you can follow what is happening. If you to
 
 ## The application
 
-The shortest way, without a terminal: an application that holds the server, connects it to your assistants with a button (Claude Desktop, Claude Code, Codex, Cursor, VS Code, Gemini CLI, Windsurf), shows what macOS allows, and stops everything. Your assistant still does the thinking: the application has no AI of its own.
+The shortest way, without a terminal: an application that holds the server, connects it to your assistants with a button (Claude Desktop, Claude Code, Codex, Cursor, VS Code, Gemini CLI, opencode, Windsurf), shows what macOS allows, and stops everything. Your assistant still does the thinking: the application has no AI of its own.
 
 | | Package | Holds Python |
 |---|---|---|
@@ -135,6 +135,12 @@ In Claude Code, one line is enough (on Windows, write `cmd /c npx` instead of `n
 
 ```bash
 claude mcp add bolokoni -- npx -y bolokoni-mcp
+```
+
+The same in opencode, from version 2:
+
+```bash
+opencode mcp add --global bolokoni -- npx -y bolokoni-mcp
 ```
 
 Any other MCP client that starts local servers can use the same command. Then ask for what you want, without naming the tool: "Open Files and tell me what is in Downloads."
