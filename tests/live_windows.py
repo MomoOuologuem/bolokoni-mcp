@@ -297,6 +297,18 @@ $c = Put Button 720 135 110 28 @{ Text = 'Lent' }; $c.Add_Click({ Say 'click' 'L
 [System.Windows.Forms.Application]::Run($f)
 '''
 
+TWINS = SAY + r'''
+[System.Windows.Forms.Application]::EnableVisualStyles()
+$f = New-Object System.Windows.Forms.Form -Property @{ Text = 'Cible Doubles'; StartPosition = 'Manual'; Left = 200; Top = 100; Width = 460; Height = 200 }
+function Put($kind, $x, $y, $w, $h, $props) { $c = New-Object "System.Windows.Forms.$kind" -Property $props; $c.SetBounds($x, $y, $w, $h); $f.Controls.Add($c); $c }
+foreach ($n in 12, 13) {
+  $y = 20 + 50 * ($n - 12)
+  [void](Put Label 20 $y 100 24 @{ Text = "Facture $n" })
+  foreach ($t in 'Modifier', 'Supprimer') { $b = Put Button (130 + 130 * ($t -eq 'Supprimer')) $y 110 32 @{ Text = $t; Tag = $n }; $b.Add_Click({ param($s, $a) Say 'click' $s.Text $s.Tag }) }
+}
+[System.Windows.Forms.Application]::Run($f)
+'''
+
 WPF = SAY + r'''
 $x = [xml]@'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="Cible WPF" Width="900" Height="640" Left="200" Top="70" WindowStartupLocation="Manual">
@@ -620,6 +632,34 @@ def group_forms(b, blurred=False):
     path, _ = typed_right(b, app, "notes", "a WinForms field")
     follows(path)
     picture(f"{group}-text")
+    app.close()
+    same_name(b)
+
+
+def same_name(b):
+    """Two buttons with one name: nobody guesses."""
+    title = "Cible Doubles"
+    app = App("twins", TWINS, title)
+    b("window", window=title, action="focus", agent="Awa")
+    app.mark()
+    try:
+        said, refused = b("click_element", name="Supprimer", app=title, agent="Awa"), False
+    except Refused as e:
+        said, refused = str(e), True
+    check("two buttons with one name are listed, each with what is near it",
+          refused and '1. button "Supprimer", after "Facture 12"; 2. button "Supprimer", after "Facture 13"' in said, said)
+    check("and none is clicked", not app.heard("click", seconds=1), app.events("click"))
+    for nth, bill in ((2, "13"), (1, "12")):
+        app.mark()
+        said = b("click_element", name="Supprimer", nth=nth, app=title, agent="Awa")
+        app.heard("click")
+        check(f"nth={nth} clicks that one, once", [(e["n"], e["v"]) for e in app.events("click")] == [("Supprimer", bill)], f"{app.events('click')} {said[:120]}")
+    app.mark()
+    try:
+        said, refused = b("click_element", name="Supprimer", nth=3, app=title, agent="Awa"), False
+    except Refused as e:
+        said, refused = str(e), True
+    check("nth=3 is refused, and nothing is clicked", refused and "nth is 3" in said and not app.heard("click", seconds=1), said)
     app.close()
 
 
