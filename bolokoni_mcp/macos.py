@@ -45,7 +45,7 @@ SETTLE = float(os.environ.get("BOLOKONI_SETTLE", "0.3"))
 GLIDE = float(os.environ.get("BOLOKONI_GLIDE", "0.35"))  # longest pointer movement, in seconds
 
 from . import __version__ as SERVER_VERSION, access, i18n, voice  # noqa: E402
-from .util import ZoomView, norm, match_elements, site  # noqa: E402
+from .util import ZoomView, norm, match_elements, site, the_one  # noqa: E402
 from .agents import AGENT_TOOLS, INSTRUCTIONS as AGENT_INSTRUCTIONS, Coordinator, state_dir, with_agent_tools  # noqa: E402
 from .workflow import SequenceEngine  # noqa: E402
 
@@ -1678,8 +1678,8 @@ def _elements(roots, hidden=False, seconds=4.0, limit=3000, stop=None):
             name = _name_of(role, info)
             if name:
                 out.append(Element(node, role, name, seen_part if shown else None, info, clip))
-                if stop and stop(out[-1]):
-                    return out
+                if stop and stop(out[-1]):  # found: look a little further, for another one of the same name
+                    stop, end = None, min(end, time.time() + 0.5)
         if ax in ("AXStaticText", "AXScrollBar", "AXMenuBarItem", "AXImage"):
             continue  # menus are read when they are open, see _roots
         if ax in ("AXScrollArea", "AXWindow", "AXSheet", "AXWebArea") and shown:
@@ -1863,7 +1863,9 @@ def t_click_element(args):
     if _is_host(app):
         raise ValueError("the application that runs the assistant cannot be operated with this tool")
     sure = lambda e: e.role not in WEAK and bool(_matches([e], name, role)) and _norm(e.name) == _norm(name)
-    found = _matches(_elements(roots, stop=sure), name, role)
+    nth = args.get("nth")
+    items = _elements(roots, stop=None if nth else sure)
+    found = _matches(items, name, role)
     if (not found or found[0][0] > 0) and app and not menu and _norm(role) in ("", "menu item"):
         item = _closed_menu_item(app, name)
         if item:
@@ -1876,14 +1878,13 @@ def t_click_element(args):
             time.sleep(0.5)
             return f"Chose {path} in {where}." + _news(before)
     if not found:
-        found = _matches(_elements(roots, hidden=True, stop=sure), name, role)
+        items = _elements(roots, hidden=True, stop=None if nth else sure)
+        found = _matches(items, name, role)
     if not found:
         raise ValueError(f"no element named {name!r} in {where}. Use find_elements to see the names, or screenshot")
     best = [e for r, e in found if r == found[0][0]]
     best = [e for e in best if e.role not in WEAK] or best
-    if found[0][0] > 0 and len({e.describe() for e in best}) > 1:
-        raise ValueError("several elements match, be more precise: " + "; ".join(dict.fromkeys(e.describe() for e in best[:12])))
-    e = next((x for x in best if x.enabled and x.box), best[0])
+    e = the_one(best, name, items, nth, lambda e: e.box or e.node.box())
     if not e.enabled:
         raise RuntimeError(f"{e.describe()}: it cannot be clicked now")
     if app and not menu:
@@ -2327,7 +2328,8 @@ def _click_behind(w, args):
     if _users(w["app"]):
         raise RuntimeError(f"the user is working in {w['app'].name}: nothing was done")
     top = _top_behind(w)
-    found = _matches(_elements([top]), name, role)
+    items = _elements([top])
+    found = _matches(items, name, role)
     if top == w["node"] and (not found or found[0][0] > 0) and _norm(role) in ("", "menu item"):
         item = _closed_menu_item(w["app"], name)
         if item:
@@ -2340,14 +2342,13 @@ def _click_behind(w, args):
             time.sleep(0.4)
             return f"Chose {path} in {_line(w)}, in the background: check with action look"
     if not found:  # no pointer is involved: it may be scrolled out of view
-        found = _matches(_elements([top], hidden=True), name, role)
+        items = _elements([top], hidden=True)
+        found = _matches(items, name, role)
     if not found:
         raise ValueError(f"no element named {name!r} in {_line(w)}. Use action read to see the names")
     best = [e for r, e in found if r == found[0][0]]
     best = [e for e in best if e.role not in WEAK] or best
-    if found[0][0] > 0 and len({e.describe() for e in best}) > 1:
-        raise ValueError("several elements match, be more precise: " + "; ".join(dict.fromkeys(e.describe() for e in best[:12])))
-    e = best[0]
+    e = the_one(best, name, items, args.get("nth"), lambda e: e.box or e.node.box())
     if not e.enabled:
         raise RuntimeError(f"{e.describe()}: it cannot be clicked now")
     if e.role == "field":
@@ -2468,18 +2469,19 @@ TOOLS = {
                       {"name": _S, "role": _S, "app": _S}, [], True, False),
     "click_element": (t_click_element, "Click a button, menu, link, file or field by its visible name, e.g. {\"name\": \"Downloads\"}. "
                                        "First choice for every click: it finds the exact position itself. An item of a closed "
-                                       "menu is chosen directly, also by its path: \"View > Sort By > Size\". Names are in the language of the interface. double=true opens files.",
-                      {"name": _S, "role": _S, "app": _S, "double": {"type": "boolean"}}, ["name"], False, True),
+                                       "menu is chosen directly, also by its path: \"View > Sort By > Size\". Names are in the language of the interface. double=true opens files. "
+                                       "nth: which one, if several have this name (1 is the first).",
+                      {"name": _S, "role": _S, "app": _S, "double": {"type": "boolean"}, "nth": {"type": "integer"}}, ["name"], False, True),
     "wait_for": (t_wait_for, "Wait until an element (name) or a window (window) appears, or disappears with gone=true. "
                              "timeout in seconds, 60 at most.",
                  {"name": _S, "window": _S, "role": _S, "app": _S, "gone": {"type": "boolean"}, "timeout": {"type": "number"}}, [], True, True),
     "background": (t_background, "Work in a window that stays behind the others, while the user keeps their pointer, keyboard and "
                                  "window. Prefer it when the user is busy on the Mac, or asks for it. window: exact title or application. "
                                  "look: image of the window even if hidden. read: its elements (name, role filter). type: text. key: keys, repeat. "
-                                 "click: name, role (by name only). scroll: direction, amount. open: name of an application, or url. "
+                                 "click: name, role, nth (by name only). scroll: direction, amount. open: name of an application, or url. "
                                  "It stops if the user comes to that application. Not every application accepts it: check with look.",
                    {"action": {"type": "string", "enum": list(BEHIND)}, "window": _S, "text": _S, "keys": _S,
-                    "repeat": {"type": "integer"}, "name": _S, "role": _S, "url": _S, "new_tab": {"type": "boolean"},
+                    "repeat": {"type": "integer"}, "name": _S, "role": _S, "nth": {"type": "integer"}, "url": _S, "new_tab": {"type": "boolean"},
                     "direction": {"type": "string", "enum": ["up", "down", "left", "right"]}, "amount": {"type": "integer"}},
                    ["action"], False, False),
     "list_windows": (t_list_windows, "List open windows; * marks the one in use.", {}, [], True, False),

@@ -178,7 +178,7 @@ Optional environment variables:
 
 **`find_elements`** — List buttons, fields, menus and texts of the window in use, as text. Filter by name or role. Faster than a screenshot.
 
-**`click_element`** — Click a button, menu, link, file or field by its visible name, e.g. `{"name": "Downloads"}`. First choice for every click: it finds the exact position itself. An item of a closed menu is chosen directly, also by its path: `"View > Sort By > Size"` (not on GNOME). `double=true` opens files.
+**`click_element`** — Click a button, menu, link, file or field by its visible name, e.g. `{"name": "Downloads"}`. First choice for every click: it finds the exact position itself. An item of a closed menu is chosen directly, also by its path: `"View > Sort By > Size"` (not on GNOME). `double=true` opens files. If several things have this name, nothing is clicked: they are listed, each with what is near it, and `nth` chooses (1 is the first).
 
 **`wait_for`** — Wait until an element (name) or a window (window) appears, or disappears with `gone=true`. Timeout in seconds, 60 at most.
 

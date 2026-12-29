@@ -19,7 +19,7 @@ import time
 from . import __version__ as SERVER_VERSION, i18n
 from . import winapi as w
 from .agents import AGENT_TOOLS, INSTRUCTIONS as AGENT_INSTRUCTIONS, Coordinator, with_agent_tools
-from .util import ZoomView, match_elements, norm
+from .util import ZoomView, match_elements, norm, the_one
 from .workflow import SequenceEngine
 
 MAX_WIDTH = int(os.environ.get("BOLOKONI_MAX_WIDTH", "1280"))
@@ -846,15 +846,13 @@ def names_hint():
     return "\nclick_element can click these by name: " + " | ".join(names[:40]) + (" | ..." if len(names) > 40 else "") if names else ""
 
 
-def pick(found, name):
-    """The one element meant by a name, among [(rank, element)]."""
+def pick(found, name, items=(), nth=None):
+    """The one element meant by a name, among [(rank, element)]. items: all that was read."""
     best = found[0][0]
     hits = [e for r, e in found if r == best]
     hits = [e for e in hits if e.role not in WEAK] or hits
     hits = [e for e in hits if not e.away] or hits
-    if best > 0 and len({e.describe() for e in hits}) > 1:
-        raise ValueError(f"several elements match {name!r}, be more precise: " + "; ".join(dict.fromkeys(e.describe() for e in hits[:12])))
-    return next((e for e in hits if e.enabled and e.box), hits[0])
+    return the_one(hits, name, items, nth, lambda e: e.box and (e.box[0], e.box[1], e.box[0] + e.box[2], e.box[1] + e.box[3]))
 
 
 def reveal(e):
@@ -936,14 +934,15 @@ def t_click_element(args):
         forward(win)
         reachable(win["hwnd"])
         handles = places(win["hwnd"])
-    found = match_elements(elements(handles), name, role)
+    items = elements(handles)
+    found = match_elements(items, name, role)
     path = [p.strip() for p in name.split(">") if p.strip()]
     if len(path) > 1 and (not found or found[0][0] > 0):
         return choose(path, win, where)
     if not found:
         raise ValueError(f"no element named {name!r} in {where}. Use find_elements to see the names, or screenshot. "
                          "An item of a closed menu is chosen with its path: \"File > Save As...\"")
-    e = pick(found, name)
+    e = pick(found, name, items, args.get("nth"))
     if not e.enabled:
         raise RuntimeError(f"{e.describe()} is greyed out: it cannot be clicked now")
     click_at(*go_to(e, handles), clicks=2 if double else 1)
@@ -1112,8 +1111,9 @@ TOOLS = {
                       {"name": _S, "role": _S, "app": _S}, [], True, False),
     "click_element": (t_click_element, "Click a button, menu, link, file or field by its visible name, e.g. {\"name\": \"Downloads\"}. First choice for every "
                                        "click: it finds the exact position itself. An item of a closed menu is chosen by its path: \"File > Save As...\". "
-                                       "Names are in the language of the interface. double=true opens files.",
-                      {"name": _S, "role": _S, "app": _S, "double": B}, ["name"], False, True),
+                                       "Names are in the language of the interface. double=true opens files. "
+                                       "nth: which one, if several have this name (1 is the first).",
+                      {"name": _S, "role": _S, "app": _S, "double": B, "nth": {"type": "integer"}}, ["name"], False, True),
     "wait_for": (t_wait_for, "Wait until an element (name) or a window (window) appears, or disappears with gone=true. timeout in seconds, 60 at most.",
                  {"name": _S, "window": _S, "role": _S, "app": _S, "gone": B, "timeout": N}, [], True, True),
     "list_windows": (t_list_windows, "List open windows; * marks the one in use.", {}, [], True, False),
