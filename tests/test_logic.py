@@ -63,6 +63,11 @@ class TestUserFirst(unittest.TestCase):
         with patch:
             self.assertEqual(macos._user_idle(), 0.2)
 
+    def test_a_finger_at_rest_is_not_a_hand(self):
+        macos, patch = self.patched(_since_input=lambda s, k: 0.0 if k in (29, 0xFFFFFFFF) else 8.0, _posted=0.0)
+        with patch:
+            self.assertEqual(macos._user_idle(), 8.0)
+
     def test_waits_then_goes_on(self):
         idle = iter((0.1, 0.5, 1.2))
         macos, patch = self.patched(_user_idle=lambda: next(idle), REST=1.0)

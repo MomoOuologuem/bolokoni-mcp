@@ -1876,9 +1876,13 @@ PAUSE = _seconds("BOLOKONI_PAUSE", 3.0)  # before a button that sends, pays or d
 YIELD_MAX = 15.0
 
 
+# Buttons, movements, keys and scrolling. Not "any event": a finger that only rests on the trackpad is one (29, a gesture)
+_BY_HAND = (1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 22, 25, 26, 27)
+
+
 def _user_idle():
     """Seconds since the user touched the mouse or the keyboard, or None if what macOS last saw came from here."""
-    idle = _since_input(1, 0xFFFFFFFF)
+    idle = min(_since_input(1, kind) for kind in _BY_HAND)
     return None if _posted and idle + 0.1 >= time.monotonic() - _posted else idle
 
 
