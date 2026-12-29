@@ -73,7 +73,7 @@ except ImportError:  # isolated mode hides packages installed for this user only
 from . import __version__, i18n  # noqa: E402
 from .agents import AGENT_TOOLS, INSTRUCTIONS as AGENT_INSTRUCTIONS, AgentError, Coordinator, file_lock, with_agent_tools  # noqa: E402
 from .overlay_linux import CLASS as OVERLAY, FILMED, MARK, clear_screen, image_taken, kwin_lock, touch  # noqa: E402
-from .util import ZoomView  # noqa: E402
+from .util import ZoomView, the_one  # noqa: E402
 from .workflow import SequenceEngine  # noqa: E402
 from .x11 import X11  # noqa: E402
 
@@ -1220,7 +1220,7 @@ FOLDED = ("menu bar", "menu", "menu item", "check menu item", "radio menu item",
 
 
 def elements(root, max_nodes=2500, seconds=5.0, stop=None, hidden_rows=False):
-    """Visible elements under root, in reading order; ends early at the first one stop() accepts."""
+    """Visible elements under root, in reading order; ends soon after the first one stop() accepts."""
     ST, out, seen, end = Atspi.StateType, [], 0, time.time() + seconds
     stack, inside = [(root, 0, inner_shift(root))], 10 ** 6  # inside: depth of the off-screen row being read
     try:
@@ -1268,8 +1268,8 @@ def elements(root, max_nodes=2500, seconds=5.0, stop=None, hidden_rows=False):
                         name = text_in(node, 200)
                     if name or role in USEFUL:
                         out.append(Element(node, role, name.strip(), box, st, depth))
-                        if stop and stop(out[-1]):
-                            return out
+                        if stop and stop(out[-1]):  # found: look a little further, for another one of the same name
+                            stop, end = None, min(end, time.time() + 0.5)
                 if role in ("label", "image", "separator", "scroll bar"):
                     continue
             # First to last: recent libatspi versions shift their list when it is read backwards.
@@ -1906,10 +1906,13 @@ def click_named(a, root=None):
         raise ToolError("The Claude app itself cannot be operated with this tool.")
     menu_open = KDE and not shell and any(k["popup"] and k["pid"] == owner.get_process_id() for k in kde_windows(True))
     exact = lambda e: (not menu_open or "menu item" in e.role) and e.role != "label" and bool(matches([e], a["name"], a.get("role") or "")[0]) and norm(e.name) == norm(a["name"])
-    found, best = matches([e for e in elements(root, stop=exact) if e.name], a["name"], a.get("role") or "")
+    nth = a.get("nth")
+    items = [e for e in elements(root, stop=None if nth else exact) if e.name]
+    found, best = matches(items, a["name"], a.get("role") or "")
     away = not found
     if away:  # scrolled out of view
-        found, best = matches([e for e in elements(root, stop=exact, hidden_rows=True) if e.name], a["name"], a.get("role") or "")
+        items = [e for e in elements(root, stop=None if nth else exact, hidden_rows=True) if e.name]
+        found, best = matches(items, a["name"], a.get("role") or "")
     if KDE and not shell and not menu_open and (not found or best) and norm(a.get("role")) in ("", "menu item"):
         item = closed_menu_item(root, a["name"])
         if item:
@@ -1925,13 +1928,7 @@ def click_named(a, root=None):
             time.sleep(0.4)
             return [text(f"Chose {path} in {app}." + focus_note())]
     found = [e for rank, e in found if rank == best]
-    # A button and the label inside it are the same thing: keep the first of each described name.
-    targets, described = [], set()
-    for e in found:
-        if e.describe() not in described:
-            described.add(e.describe())
-            targets.append(e)
-    solid = [e for e in targets if e.role != "label"] or targets
+    solid = [e for e in found if e.role != "label"] or found  # a button and the label inside it are the same thing
     if menu_open:
         solid = [e for e in solid if "menu item" in e.role] or solid
     if not solid:
@@ -1940,9 +1937,10 @@ def click_named(a, root=None):
         if (owner.get_toolkit_name() or "") == "Chromium" and len(elements(root, 400)) < 3:
             raise ToolError(f"{app} was started without describing its pages. Use screenshot and click; or, if the user agrees, close it and start it again with open_application.")
         raise ToolError(f"No element named '{a['name']}' in {app}. Use find_elements to see the names, or screenshot.")
-    if best == 2 and len(solid) > 1:
-        raise ToolError("Several elements match, be more precise: " + "; ".join(e.describe() for e in solid[:12]))
-    e = solid[0]
+    try:  # GTK 4 gives no place to the rows it reuses: nothing tells them apart, and the first is taken as before
+        e = the_one(solid, a["name"], items, nth, lambda e: (e.box[0], e.box[1], e.box[0] + e.box[2], e.box[1] + e.box[3]) if e.box and e.box[2] > 1 and e.box[3] > 1 else None)
+    except ValueError as said:
+        raise ToolError(str(said)) from None
     clicks = 2 if a.get("double") else 1
 
     def pointer(sx, sy, box=e.box):
@@ -3160,9 +3158,9 @@ TOOLS = {
     "list_windows": (t_windows, "List open windows as text; * marks the one with the keyboard focus. Useful if you cannot see images.", {}, [], True, False),
     "find_elements": (t_find, "List the buttons, fields, menus, rows and labels of the window in use, as text. Filter by name or role. app: another application, or 'desktop' for the dock and top bar. Faster than a screenshot, and works without seeing images.",
                       {"name": S, "role": S, "app": S}, [], True, False),
-    "click_element": (t_click_element, "Click a button, menu, link, list row or text field by its visible name, for example {\"name\": \"Downloads\"}. First choice for every click: it finds the exact position itself. Names are in the language of the interface. double=true double-clicks, for example to open a file or folder."
+    "click_element": (t_click_element, "Click a button, menu, link, list row or text field by its visible name, for example {\"name\": \"Downloads\"}. First choice for every click: it finds the exact position itself. Names are in the language of the interface. double=true double-clicks, for example to open a file or folder. nth: which one, if several have this name (1 is the first)."
                       + (" An item of a closed menu is chosen directly, also by its path: \"View > Sort By > Size\"." if KDE else ""),
-                      {"name": {"type": "string", "description": "Text shown on the element. Not a CSS selector."}, "role": S, "app": S, "double": B, "selector": {"type": "string", "description": "Same as name."}}, [], False, True),
+                      {"name": {"type": "string", "description": "Text shown on the element. Not a CSS selector."}, "role": S, "app": S, "double": B, "nth": {"type": "integer"}, "selector": {"type": "string", "description": "Same as name."}}, [], False, True),
     "wait_for": (t_wait_for, "Wait until an element (name) or a window (window) appears, or disappears with gone=true. Use it after an action that takes time, instead of repeated screenshots. timeout in seconds, 60 at most.",
                  {"name": S, "window": S, "role": S, "app": S, "gone": B, "timeout": N}, [], True, True),
     "window": (t_window, "Act on an open window: action " + ", ".join(WINDOW_ACTIONS) + " (left and right: half of the screen, so that two windows show side by side)" + ". window: its title or application name. Use this to close a window, for example {\"window\": \"Files\", \"action\": \"close\"}.",

@@ -14,7 +14,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from bolokoni_mcp import i18n
-from bolokoni_mcp.util import ZoomView, norm, match_elements, best_rank_only, WEAK_ROLES, ROLE_KINDS
+from bolokoni_mcp.util import ZoomView, norm, match_elements, best_rank_only, the_one, WEAK_ROLES, ROLE_KINDS
 
 MAC = sys.platform == "darwin"  # its server can only be loaded there
 if MAC:
@@ -33,6 +33,46 @@ class FakeElement:
 
     def describe(self):
         return f'{self.role} "{self.name}"'
+
+
+class TestSameName(unittest.TestCase):
+    """Several things with one name: Bolokoni says so instead of clicking the first."""
+
+    def rows(self, *names):
+        """A table: the name of a file, Edit, Delete."""
+        items = [FakeElement("button", "Delete account", (500, 0, 600, 20))]
+        for n, name in enumerate(names):
+            y = 100 + 30 * n
+            items += [FakeElement("text", name, (0, y, 90, y + 20)), FakeElement("button", "Edit", (100, y, 150, y + 20)), FakeElement("button", "Delete", (200, y, 260, y + 20))]
+        return items, [e for e in items if e.name == "Delete"]
+
+    def test_says_which(self):
+        items, hits = self.rows("a.pdf", "b.pdf")
+        with self.assertRaises(ValueError) as said:
+            the_one(hits, "delete", items)
+        self.assertIn('1. button "Delete", after "a.pdf"; 2. button "Delete", after "b.pdf"', str(said.exception))
+        self.assertIn("nothing was clicked", str(said.exception))
+
+    def test_nth(self):
+        items, hits = self.rows("a.pdf", "b.pdf")
+        self.assertIs(the_one(hits, "Delete", items, 2), hits[1])
+        self.assertIs(the_one(hits, "Delete", items, 1.0), hits[0])
+        for wrong in (0, 3, -1, 1.5, "2", True):
+            self.assertRaises(ValueError, the_one, hits, "Delete", items, wrong)
+
+    def test_one_thing_drawn_twice(self):
+        link, button = FakeElement("link", "Buy", (0, 0, 100, 40)), FakeElement("button", "Buy", (10, 10, 90, 30))
+        self.assertIs(the_one([link, button], "Buy"), link)
+
+    def test_greyed_out_or_nowhere_does_not_count(self):
+        items, hits = self.rows("a.pdf", "b.pdf", "c.pdf")
+        hits[0].enabled, hits[2].box = False, None
+        self.assertIs(the_one(hits, "Delete", items), hits[1])
+        self.assertIs(the_one(hits[:1], "Delete", items), hits[0])
+
+    def test_parts_of_names(self):
+        a, b = FakeElement("button", "Save as", (0, 0, 100, 40)), FakeElement("button", "Save all", (10, 10, 90, 30))
+        self.assertRaisesRegex(ValueError, "Save as.*Save all", the_one, [a, b], "Save", [a, b])
 
 
 @unittest.skipUnless(MAC, "macOS")

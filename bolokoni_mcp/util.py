@@ -87,6 +87,49 @@ def best_rank_only(items, query: str, role: str = ""):
     return kept, best
 
 
+def _over(a, b):
+    """Is the middle of one box (x0, y0, x1, y1) inside the other?"""
+    inside = lambda p, q: q[0] <= (p[0] + p[2]) / 2 <= q[2] and q[1] <= (p[1] + p[3]) / 2 <= q[3]
+    return inside(a, b) or inside(b, a)
+
+
+def the_one(hits, name, items=(), nth=None, place=lambda e: e.box):
+    """The element meant by a name, among hits: those that match it equally well, in reading order.
+
+    What is drawn at the same place, such as a button and the link around it, is one thing. When there are several
+    things, nobody guesses: the error lists them, each with something that is only near it, and nth chooses.
+    items: all that was read, in the same order. place gives the box (x0, y0, x1, y1) of an element, or None.
+    """
+    exact = all(norm(e.name) == norm(name) for e in hits)
+    things = []  # (element, box)
+    for e in [e for e in hits if getattr(e, "enabled", True)] or hits:
+        box = place(e)
+        if things and (not box or any(not b or _over(box, b) and (exact or e.describe() == t.describe()) for t, b in things)):
+            continue  # nothing tells that it is another one
+        things.append((e, box))
+    things = [e for e, _ in things]
+    if nth is not None:
+        if isinstance(nth, bool) or not isinstance(nth, (int, float)) or nth != int(nth) or not 1 <= nth <= len(things):
+            raise ValueError(f"nth is {nth!r}, but {len(things)} thing{'s' * (len(things) > 1)} can be meant by {name!r}: 1 is the first")
+        return things[int(nth) - 1]
+    if len(things) == 1:
+        return things[0]
+    before, last = [[] for _ in things], 0  # names read between the one before and this one
+    for e in items:
+        if last < len(things) and e is things[last]:
+            last += 1
+        elif last < len(things) and e.name and norm(e.name) != norm(name):
+            before[last].append(e.name)
+    lines = []
+    for n, e in enumerate(things[:12]):
+        others = {norm(x) for m, names in enumerate(before) if m != n for x in names}
+        near = next((x for x in reversed(before[n]) if norm(x) not in others), None)
+        lines.append(f"{n + 1}. {e.describe()}" + (f', after "{near[:60]}"' if near else ""))
+    more = f"; ... {len(things) - 12} more" if len(things) > 12 else ""
+    raise ValueError(f"nothing was clicked: several elements match {name!r}. Be more precise, or give nth: " + "; ".join(lines) + more
+                     + ". If this does not tell which one, take a screenshot")
+
+
 def meet(a, b):
     """Common part of two boxes (x0, y0, x1, y1)."""
     return (max(a[0], b[0]), max(a[1], b[1]),
