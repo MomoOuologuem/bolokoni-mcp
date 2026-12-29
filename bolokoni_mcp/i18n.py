@@ -25,7 +25,7 @@ TEXTS = {
         "act": ("{} action",), "acts": ("{} actions",), "using": ("Bolokɔni is using your computer",),
         "listen": ("listening",), "asking": ("Allow the microphone in the window of macOS",),
         "listening": ("Speak now, Bolokɔni is listening",), "heard": ("Heard", "Heard: “{}”"),
-        "esc": ("stop", "{} to stop"), "stopped": ("Bolokɔni has stopped",)},
+        "esc": ("stop", "{} to stop"), "stopped": ("Bolokɔni has stopped",), "soon": ("In a moment", "Bolokɔni is about to click “{}”")},
     "fr": {
         "look": ("regarde",), "zoom": ("regarde de près",), "read": ("lit la fenêtre",),
         "type": ("écrit",), "keys": ("appuie sur des touches",), "click": ("clique", "clique sur {}"),
@@ -36,7 +36,7 @@ TEXTS = {
         "act": ("{} action",), "acts": ("{} actions",), "using": ("Bolokɔni utilise votre ordinateur",),
         "listen": ("écoute",), "asking": ("Autorisez le micro dans la fenêtre de macOS",),
         "listening": ("Parlez, Bolokɔni vous écoute",), "heard": ("Entendu", "Entendu : « {} »"),
-        "esc": ("arrêter", "{} pour arrêter"), "stopped": ("Bolokɔni est arrêté",)},
+        "esc": ("arrêter", "{} pour arrêter"), "stopped": ("Bolokɔni est arrêté",), "soon": ("Dans un instant", "Bolokɔni va cliquer sur « {} »")},
     "bm": {
         "look": ("bɛ ka filɛli kɛ",), "zoom": ("bɛ ka filɛli kɛ ka ɲɛ",), "read": ("bɛ ka finɛtiri kalan",),
         "type": ("bɛ ka sɛbɛnni kɛ",), "keys": ("bɛ ka butɔn digi",), "click": ("bɛ ka digili kɛ", "bɛ ka {} digi"),
@@ -50,7 +50,7 @@ TEXTS = {
         "using": ("Bolokɔni bɛ ka baara kɛ ni i ka ɔridinatɛri ye",),
         "listen": ("bɛ ka lamɛnni kɛ",), "asking": ("Sira di mikoro ma finɛtiri kɔnɔ",),
         "listening": ("Kuma sisan, Bolokɔni bɛ ka i lamɛn",), "heard": ("A y'a mɛn", "A y'a mɛn: « {} »"),
-        "esc": ("a jɔ", "{} digi walasa ka a jɔ"), "stopped": ("Bolokɔni jɔra",)},
+        "esc": ("a jɔ", "{} digi walasa ka a jɔ"), "stopped": ("Bolokɔni jɔra",), "soon": ("bɛ ka digili kɛ", "Bolokɔni bɛna {} digi")},
 }
 
 _VOWELS = dict(zip("aeiɛuoɔ", "ߊߋߌߍߎߏߐ"))
@@ -154,7 +154,18 @@ def number(lang, n):
     return str(n).translate({48 + i: 0x7C0 + i for i in range(10)}) if lang == "nqo" else str(n)
 
 
-def instructions():
-    """For the assistant, only if the user has chosen a language."""
-    lang = chosen()
-    return f" The user has chosen this language: {LANGUAGES[lang]}. Write to them in it." if lang else ""
+def own_words(folder, limit=2000):
+    """What the user has written for every assistant in instructions.txt, or ""."""
+    try:
+        with open(os.path.join(folder, "instructions.txt"), encoding="utf-8-sig") as f:
+            return f.read(limit).strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
+def instructions(folder=None):
+    """For the assistant: the language that the user has chosen, and what they have written for it."""
+    from .agents import state_dir
+    lang, own = chosen(), own_words(folder or state_dir())
+    return ((f" The user has chosen this language: {LANGUAGES[lang]}. Write to them in it." if lang else "")
+            + (f" The user has written this for you, about how to use this computer: {own}" if own else ""))

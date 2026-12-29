@@ -84,6 +84,16 @@ def read_voice(folder, lang, ending="", now=None):
     return None
 
 
+def read_notes(folder, alive=pid_alive, now=None):
+    """What an assistant shows the user: [(box, text)]."""
+    try:
+        with open(os.path.join(folder, "agents.json"), encoding="utf-8") as f:
+            notes = json.load(f).get("notes") or []
+        return [(tuple(map(float, m["box"])), str(m["text"])) for m in notes if m["until"] > (now or time.time()) and alive(m["pid"])]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
 def read_screen(folder):
     """(width, height) of the image that positions refer to, when the server gives it, or None."""
     try:
@@ -189,7 +199,8 @@ class Label:
         c.put(self.text, "setFontSize:", float(size), c_double)
         c.put(self.text, "setForegroundColor:", c.color(1, 1, 1), c_void_p)
 
-    def say(self, s, x, y, centered=False):
+    def say(self, s, x, y, centered=False, wide=None):
+        """wide: width of the screen, that the box must not leave."""
         c = self.c
         s = s if len(s) <= 90 else s[:89] + "…"
         c.put(self.box, "setHidden:", not s, c_bool)
@@ -200,7 +211,9 @@ class Label:
         w = c.send(ns, "sizeWithAttributes:", attrs, res=CGSize, types=(c_void_p,)).width
         c.put(self.text, "setString:", ns, c_void_p)
         c.put(self.text, "setFrame:", rect(9, 3.5, w + 4, self.size + 5), CGRect)
-        c.put(self.box, "setFrame:", rect(x - (w + 20) / 2 if centered else x, y, w + 20, self.size + 9), CGRect)
+        x = x - (w + 20) / 2 if centered else x
+        x = max(4, min(wide - w - 24, x)) if wide else x
+        c.put(self.box, "setFrame:", rect(x, y, w + 20, self.size + 9), CGRect)
 
 
 class Cursor:
@@ -222,6 +235,26 @@ class Cursor:
         self.name.say(("● " if a["control"] else "") + a["name"], 14, 18)
         self.status.say(a["status"] or "", 14, 42)
         self.c.put(self.root, "setPosition:", CGPoint(x, y), CGPoint)  # glides: layers animate by themselves
+
+    def remove(self):
+        self.c.send(self.root, "removeFromSuperlayer", res=None)
+        self.c.send(self.root, "release", res=None)
+
+
+class Mark:
+    """A ring around something, with a few words: the assistant shows, the user does."""
+
+    def __init__(self, c, parent, box, text, w, h):
+        self.c, self.root = c, c.layer(parent=parent)
+        x0, y0, x1, y1 = box
+        ring, gap = c.layer(parent=self.root), 7
+        c.put(ring, "setFrame:", rect(x0 - gap, y0 - gap, x1 - x0 + 2 * gap, y1 - y0 + 2 * gap), CGRect)
+        c.put(ring, "setBorderColor:", c.color(1.0, 0.45, 0.05), c_void_p)
+        c.put(ring, "setBorderWidth:", 4.0, c_double)
+        c.put(ring, "setCornerRadius:", min(16.0, (min(x1 - x0, y1 - y0) + 2 * gap) / 2), c_double)
+        if text:
+            below = y1 + gap + 8
+            Label(c, self.root, 15, c.color(0.72, 0.27, 0.04)).say(text, (x0 + x1) / 2, below if below < h - 34 else max(4, y0 - gap - 34), True, w)
 
     def remove(self):
         self.c.send(self.root, "removeFromSuperlayer", res=None)
@@ -381,12 +414,12 @@ def _run(folder, at_least):
     border = Border(c, root, w, h, using) if border_on() else None
     c.objc.objc_autoreleasePoolPop(pool)
 
-    cursors, alone, seen, spoken, next_read = {}, None, [], None, 0.0
+    cursors, marks, notes, alone, seen, spoken, next_read = {}, {}, [], None, [], None, 0.0
     while True:
         pool = c.objc.objc_autoreleasePoolPush()
         if time.monotonic() >= next_read:
             seen, next_read = read_agents(folder, lang=lang), time.monotonic() + 0.08
-            spoken = read_voice(folder, lang, ending)
+            spoken, notes = read_voice(folder, lang, ending), read_notes(folder)
         agents, busy = seen, any(a["busy"] for a in seen)
         moving = follow(agents, folder)
         # layers glide by themselves: briefly when they follow a movement, or they would trail behind it
@@ -400,12 +433,17 @@ def _run(folder, at_least):
             esc.listen(active)
         if len(agents) < at_least:
             agents = []  # one agent alone: the border is enough
-        if agents or active:
+        if agents or active or notes:
             alone = None
         elif alone is None:
             alone = time.monotonic()
         elif time.monotonic() - alone > 5:
             return
+        for n in set(marks) - set(notes):
+            marks.pop(n).remove()
+        for n in notes:
+            if n not in marks:
+                marks[n] = Mark(c, root, *n, w, h)
         drawn = [a for a in agents if not a["behind"]]
         for key in set(cursors) - {a["key"] for a in drawn}:
             cursors.pop(key).remove()

@@ -28,6 +28,10 @@
 | Orders [spoken in Bamanankan](#voice), understood without the Internet | yes | no | no | no |
 | Breathing green border while Bolokoni uses the screen | yes | yes | yes | yes |
 | **Esc** stops the assistant, even in the middle of an action | yes | yes | no | no |
+| [Shows you something](#you-come-first) without touching it: a ring and a few words | yes | no | no | no |
+| Waits while you use the mouse or the keyboard | yes | no | no | no |
+| Leaves you a moment before a button that sends, pays or deletes | yes | no | no | no |
+| Follows [your own instructions](#you-come-first) | yes | yes | yes | yes |
 | Several agents at once (turns, messages, shared tasks) | yes | yes | yes | yes |
 | A named, coloured cursor on screen for each agent | yes | yes | yes | yes |
 | MCP tool annotations (`readOnlyHint`, `destructiveHint`) | yes | yes | yes | yes |
@@ -37,6 +41,13 @@ A green border breathes around the main screen, with the title "Bolokɔni is usi
 **Press Esc to stop** (macOS and Windows), while the green border is shown. The action under way is cut short, held keys and buttons are released, and every Bolokoni server refuses to do anything more. To go on, tell the assistant in the chat; each client has to be told separately. An Esc pressed by an agent does not count. Your Esc also reaches the application in front, as usual. It does not work with the border turned off, nor where the system hides the keyboard: while a password field has the focus on macOS, or a window started as administrator on Windows. On macOS the title only mentions Esc if Bolokoni is allowed to see it (the Accessibility permission below is normally enough).
 
 The pointer glides to its target, so you can follow what is happening. If you touch the mouse meanwhile, the click still lands where it was meant to.
+
+## You come first
+
+- **It can show instead of doing** (macOS). Ask "where do I change this?": the assistant draws a ring around the place, with a few words, and clicks nothing (tool `show`). The ring is not in its screenshots.
+- **It does not fight over the pointer** (macOS). Before each action, Bolokoni waits until you have let go of the mouse and the keyboard for a second. If you go on for 15 seconds, it does nothing and says so to the assistant. A long text that it is already typing is not interrupted: press Esc for that.
+- **A moment to say no** (macOS). Before a button whose name says that it sends, pays or deletes, in English or French, a ring shows it for 3 seconds. Move the mouse, or press Esc, and nothing is clicked. It only knows the names of buttons: a message sent with the Return key, or a button without such a name, gets no pause.
+- **Your own instructions.** Write them in `instructions.txt`, in the folder of Bolokoni: `~/Library/Application Support/bolokoni` on macOS, `%LOCALAPPDATA%\bolokoni` on Windows, `~/.local/share/bolokoni` on Linux. For example: "Use Mail for email. Never open my bank." Every assistant gets the first 2000 characters when it starts. They are a request, not a lock.
 
 ## Install
 
@@ -137,6 +148,8 @@ Optional environment variables:
 | `BOLOKONI_JPEG_QUALITY` | `0.6` (macOS), `0.7` (Windows), `70` (Linux) | Quality of screenshots: 0 to 1 on macOS and Windows, 1 to 100 on Linux |
 | `BOLOKONI_SETTLE` | `0.3`, `0.4` (Linux) | Seconds to wait before the screenshot that follows an action |
 | `BOLOKONI_GLIDE` | `0.35`, `0.6` (Linux) | Longest pointer movement, in seconds; `0` jumps |
+| `BOLOKONI_YIELD` | `1` | macOS: seconds without your mouse or keyboard before Bolokoni acts; `0` never waits |
+| `BOLOKONI_PAUSE` | `3` | macOS: seconds before a button that sends, pays or deletes; `0` for none |
 | `BOLOKONI_PYTHON` | the first that suits | With `npx`: the Python that runs Bolokoni, for example `/usr/bin/python3` |
 | `BOLOKONI_APP` | `on` | macOS: `off` does without the application "Bolokɔni". macOS then asks for the program that starts the server |
 | `BOLOKONI_IDLE_CLOSE` | `120` | Linux: seconds without use before screen sharing stops |
