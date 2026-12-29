@@ -14,7 +14,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from bolokoni_mcp import i18n
-from bolokoni_mcp.util import ZoomView, norm, match_elements, best_rank_only, the_one, WEAK_ROLES, ROLE_KINDS
+from bolokoni_mcp.util import ZoomView, norm, match_elements, best_rank_only, is_grave, the_one, WEAK_ROLES, ROLE_KINDS
 
 MAC = sys.platform == "darwin"  # its server can only be loaded there
 if MAC:
@@ -33,6 +33,67 @@ class FakeElement:
 
     def describe(self):
         return f'{self.role} "{self.name}"'
+
+
+class TestGrave(unittest.TestCase):
+    """Buttons before which the user has a moment to say no."""
+
+    def test_yes(self):
+        for name in ("Send", "Delete…", "Supprimer", "ENVOYER", "Vider la corbeille", "Désinstaller", "Buy now", "Place your order", "Payer 12 €"):
+            self.assertTrue(is_grave(name, "button"), name)
+        self.assertTrue(is_grave("Send", "menu item"))
+
+    def test_no(self):
+        for name in ("Sender", "Ne pas envoyer", "Don’t Send", "Cancel", "Undo Delete", "Save", "Modifier", "", "Posture"):
+            self.assertFalse(is_grave(name, "button"), name)
+        self.assertFalse(is_grave("Delete", "text"))
+
+
+@unittest.skipUnless(MAC, "macOS")
+class TestUserFirst(unittest.TestCase):
+    def patched(self, **k):
+        from bolokoni_mcp import macos
+        return macos, mock.patch.multiple(macos, **k)
+
+    def test_whose_hand(self):
+        macos, patch = self.patched(_since_input=lambda s, k: 0.2, _posted=time.monotonic() - 0.2)
+        with patch:
+            self.assertIsNone(macos._user_idle())  # what macOS last saw was a click of Bolokoni
+        macos, patch = self.patched(_since_input=lambda s, k: 0.2, _posted=time.monotonic() - 5)
+        with patch:
+            self.assertEqual(macos._user_idle(), 0.2)
+
+    def test_a_finger_at_rest_is_not_a_hand(self):
+        macos, patch = self.patched(_since_input=lambda s, k: 0.0 if k in (29, 0xFFFFFFFF) else 8.0, _posted=0.0)
+        with patch:
+            self.assertEqual(macos._user_idle(), 8.0)
+
+    def test_waits_then_goes_on(self):
+        idle = iter((0.1, 0.5, 1.2))
+        macos, patch = self.patched(_user_idle=lambda: next(idle), REST=1.0)
+        with patch, mock.patch.object(macos.time, "sleep"):
+            macos._yield()
+        self.assertRaises(StopIteration, next, idle)
+
+    def test_gives_up(self):
+        macos, patch = self.patched(_user_idle=lambda: 0.0, REST=1.0, YIELD_MAX=0.0)
+        with patch, self.assertRaisesRegex(RuntimeError, "nothing was done"):
+            macos._yield()
+
+    def test_pause(self):
+        marks = []
+        for idle, stops in ((None, False), (100.0, False), (0.0, True)):
+            macos, patch = self.patched(_user_idle=lambda: idle, PAUSE=0.02)
+            with patch, mock.patch.object(macos.COORD, "notes", lambda m, keep=False: marks.append(m)):
+                if stops:
+                    self.assertRaisesRegex(RuntimeError, "nothing was clicked", macos._warn, "Send", "button", (0, 0, 9, 9))
+                else:
+                    macos._warn("Send", "button", (0, 0, 9, 9))
+                self.assertIn("Send", marks[-2][0]["text"])
+                self.assertEqual(marks[-1], [])
+                n = len(marks)
+                macos._warn("Save", "button", (0, 0, 9, 9))
+                self.assertEqual(len(marks), n)
 
 
 class TestSameName(unittest.TestCase):

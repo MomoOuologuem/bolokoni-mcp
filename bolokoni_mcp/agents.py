@@ -28,7 +28,7 @@ from .i18n import say
 
 # These never move the pointer, type or change a window: always allowed.
 OBSERVE = frozenset({"screenshot", "inspect", "find_elements", "list_windows", "frontmost_app", "wait_for"})
-FREE = frozenset({"zoom", "cursor_position", "list_apps", "wait", "clipboard_read", "check_permissions", "status",
+FREE = frozenset({"zoom", "cursor_position", "list_apps", "wait", "clipboard_read", "check_permissions", "status", "show",
                   "run_command", "listen"})
 # These land wherever the focus or the pixels happen to be.
 BLIND = frozenset({"click", "move_mouse", "drag", "scroll", "type_text", "key", "hotkey"})
@@ -214,7 +214,7 @@ DOING = {"screenshot": "look", "inspect": "look", "zoom": "zoom", "find_elements
          "type_text": "type", "key": "keys", "hotkey": "keys", "click": "click", "click_element": "click",
          "move_mouse": "point", "drag": "drag", "scroll": "scroll", "open_application": "open", "open_url": "page",
          "wait_for": "wait", "wait": "wait", "batch": "many", "run_sequence": "many", "run_command": "command",
-         "window": "window", "background": "behind", "listen": "listen"}
+         "window": "window", "background": "behind", "listen": "listen", "show": "point"}
 
 
 def activity(name, args):
@@ -504,6 +504,24 @@ class Coordinator:
         except (OSError, TimeoutError) as e:
             print(f"bolokoni: nothing is shown: {e}", file=sys.stderr)
         self.running = running
+        if running and self._stop_time() > self.since:
+            self.running = False
+            raise Stopped
+
+    def notes(self, marks, keep=False):
+        """What to draw on the screen for the user: [{"box": [x0, y0, x1, y1], "text", "until"}], in screen points. [] clears."""
+        if marks and os.environ.get("BOLOKONI_OVERLAY", "auto").lower() in OFF:
+            raise AgentError("nothing can be drawn: BOLOKONI_OVERLAY is off")
+        running, self.running = self.running, False  # no Esc in the middle of the shared state
+        try:
+            with self._state() as st:
+                now = time.time()
+                old = [m for m in st.get("notes") or [] if m["until"] > now and (keep or m["pid"] != self.pid)]
+                st["notes"] = (old + [{**m, "pid": self.pid} for m in marks])[-12:]
+        finally:
+            self.running = running
+        if marks and not self.drawing():
+            self._show(2)
         if running and self._stop_time() > self.since:
             self.running = False
             raise Stopped

@@ -46,6 +46,35 @@ class Base(unittest.TestCase):
             json.dump(st, f)
 
 
+class Shown(Base):
+    """Rings that an assistant draws for the user."""
+
+    def test_notes(self):
+        one, two = self.server(1), self.server(2)
+        one.drawing = two.drawing = lambda: True
+        mark = lambda text, seconds=60: {"box": [1, 2, 3, 4], "text": text, "until": time.time() + seconds}
+        texts = lambda: [t for _box, t in overlay.read_notes(self.dir, alive=lambda p: p not in self.dead)]
+        self.assertEqual(texts(), [])
+        one.notes([mark("a")])
+        two.notes([mark("b")])
+        one.notes([mark("c")])  # takes the place of its own, not of that of the other
+        self.assertEqual(texts(), ["b", "c"])
+        one.notes([mark("d"), mark("over", -1)], keep=True)
+        self.assertEqual(texts(), ["b", "c", "d"])
+        self.dead.add(2)
+        self.assertEqual(texts(), ["c", "d"])
+        one.notes([])
+        self.assertEqual(texts(), [])
+
+    def test_words_of_the_user(self):
+        self.assertEqual(i18n.own_words(self.dir), "")
+        with open(os.path.join(self.dir, "instructions.txt"), "w", encoding="utf-8") as f:
+            f.write("  Utilise Mail pour les e-mails.\n" + "x" * 5000)
+        said = i18n.instructions(self.dir)
+        self.assertIn("The user has written this for you, about how to use this computer: Utilise Mail", said)
+        self.assertLess(len(said), 2300)
+
+
 class Control(Base):
     def test_exclusive_between_servers_and_inside_one(self):
         one, two = self.server(1), self.server(2)

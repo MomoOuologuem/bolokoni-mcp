@@ -45,8 +45,8 @@ SETTLE = float(os.environ.get("BOLOKONI_SETTLE", "0.3"))
 GLIDE = float(os.environ.get("BOLOKONI_GLIDE", "0.35"))  # longest pointer movement, in seconds
 
 from . import __version__ as SERVER_VERSION, access, i18n, voice  # noqa: E402
-from .util import ZoomView, norm, match_elements, site, the_one  # noqa: E402
-from .agents import AGENT_TOOLS, INSTRUCTIONS as AGENT_INSTRUCTIONS, Coordinator, state_dir, with_agent_tools  # noqa: E402
+from .util import ZoomView, norm, is_grave, match_elements, site, the_one  # noqa: E402
+from .agents import AGENT_TOOLS, AgentError, INSTRUCTIONS as AGENT_INSTRUCTIONS, Coordinator, state_dir, with_agent_tools  # noqa: E402
 from .workflow import SequenceEngine  # noqa: E402
 
 # ------------------------------------------------------------ frameworks ----
@@ -146,6 +146,16 @@ CGEventKeyboardSetUnicodeString = _sig(_cg, "CGEventKeyboardSetUnicodeString", N
 CGEventSetIntegerValueField = _sig(_cg, "CGEventSetIntegerValueField", None, c_void_p, c_uint32, c_int64)
 CGEventSetFlags = _sig(_cg, "CGEventSetFlags", None, c_void_p, c_uint64)
 CGEventPost = _sig(_cg, "CGEventPost", None, c_uint32, c_void_p)
+_post_event, _posted = CGEventPost, 0.0  # when Bolokoni last moved, clicked or typed
+
+
+def CGEventPost(where, event):  # noqa: F811
+    global _posted
+    _post_event(where, event)
+    _posted = time.monotonic()
+
+
+_since_input = _sig(_cg, "CGEventSourceSecondsSinceLastEventType", c_double, c_int32, c_uint32)
 CGEventPostToPid = _sig(_cg, "CGEventPostToPid", None, c_int32, c_void_p)  # to one application, wherever it is
 try:
     CGWindowListCreateImage = _sig(_cg, "CGWindowListCreateImage", c_void_p, CGRect, c_uint32, c_uint32, c_uint32)
@@ -507,6 +517,8 @@ def t_click(args):
     button = args.get("button", "left")
     count = max(1, min(int(args.get("clicks", 1)), 3))
     _guard_consent(p)
+    if button == "left":
+        _warn_at(p)
     _click_at(p, button, count, _flags(args.get("modifiers")))
     return f"{button} click x{count} at ({args['x']},{args['y']})"
 
@@ -1851,6 +1863,114 @@ def _closed_menu_item(app, query):
     return hits[0] if hits else None
 
 
+# ------------------------------------------------- the user comes first ----
+def _seconds(name, default):
+    try:
+        return max(0.0, min(30.0, float(os.environ.get(name, default))))
+    except ValueError:
+        return default
+
+
+REST = _seconds("BOLOKONI_YIELD", 1.0)   # the user has let go of the mouse and keyboard for this long; 0: never wait
+PAUSE = _seconds("BOLOKONI_PAUSE", 3.0)  # before a button that sends, pays or deletes; 0: none
+YIELD_MAX = 15.0
+
+
+# Buttons, movements, keys and scrolling. Not "any event": a finger that only rests on the trackpad is one (29, a gesture)
+_BY_HAND = (1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 22, 25, 26, 27)
+
+
+def _user_idle():
+    """Seconds since the user touched the mouse or the keyboard, or None if what macOS last saw came from here."""
+    idle = min(_since_input(1, kind) for kind in _BY_HAND)
+    return None if _posted and idle + 0.1 >= time.monotonic() - _posted else idle
+
+
+def _yield():
+    """Do not fight over the pointer: wait until the user lets go."""
+    end = time.monotonic() + YIELD_MAX
+    while REST:
+        idle = _user_idle()
+        if idle is None or idle >= REST:
+            return
+        if time.monotonic() > end:
+            raise RuntimeError("the user is using the mouse or the keyboard: nothing was done. Wait until they are done, "
+                               "or work in a window that stays behind with background")
+        time.sleep(0.1)
+
+
+def _warn(name, role, box):
+    """Leave the user time to stop what cannot be taken back."""
+    if not PAUSE or not is_grave(name, role):
+        return
+    began = time.monotonic()
+    try:
+        COORD.notes([{"box": list(box), "text": i18n.say(i18n.language(), "soon", name[:40]), "until": time.time() + PAUSE + 1}])
+    except (OSError, AgentError) as e:
+        print(f"bolokoni: nothing is shown: {e}", file=sys.stderr)
+    try:
+        time.sleep(PAUSE)
+        idle = _user_idle()
+        if idle is not None and idle < time.monotonic() - began:
+            raise RuntimeError(f"the user took the mouse or the keyboard just before {name!r} was clicked: nothing was clicked. Ask them if you may")
+    finally:
+        try:
+            COORD.notes([])
+        except (OSError, AgentError):
+            pass
+
+
+def _warn_at(p):
+    """The same for a click by position, if something there has a name."""
+    node = _element_at(p) if PAUSE else None
+    for _ in range(3):  # the text of a button may be found before the button
+        if not isinstance(node, Node):
+            return
+        info = node.get_all(ATTRS)
+        role = ROLES.get(info["AXRole"]) or ""
+        if "button" in role or role in ("menu item", "link"):
+            box = node.box()
+            if box:
+                _warn(_name_of(role, info) or "", role, (box[0], box[1], box[0] + box[2], box[1] + box[3]))
+            return
+        node = node.get("AXParent")
+
+
+def t_show(args):
+    """Draw a ring around something, and touch nothing."""
+    if args.get("clear"):
+        COORD.notes([])
+        return "Cleared."
+    words, box = " ".join(str(args.get("text") or "").split()), None
+    if len(words) > 90:
+        raise ValueError("text has 90 characters at most: say the rest in the chat")
+    if args.get("name"):
+        _need_access()
+        name, role = str(args["name"]), args.get("role") or ""
+        app, roots, _menu = _roots(args.get("app") or "")
+        items = _elements(roots)
+        found = _matches(items, name, role)
+        if not found:
+            raise ValueError(f"no visible element named {name!r} in {app.name if app else 'the desktop'}. Use find_elements to see the names")
+        best = [e for r, e in found if r == found[0][0]]
+        e = the_one([e for e in best if e.role not in WEAK] or best, name, items, args.get("nth"))
+        box, what = e.box, e.describe()
+        cover = _cover(app, CGPoint((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)) if app else None
+        if cover:
+            raise RuntimeError(f"{cover} covers {what}: nothing was shown. Bring its window forward first")
+    elif args.get("region"):
+        a, b = _pt(*args["region"][:2]), _pt(*args["region"][2:4])
+        box, what = (min(a.x, b.x), min(a.y, b.y), max(a.x, b.x), max(a.y, b.y)), "this region"
+    elif "x" in args and "y" in args:
+        p = _pt(args["x"], args["y"])
+        box, what = (p.x - 18, p.y - 18, p.x + 18, p.y + 18), f"({args['x']},{args['y']})"
+    else:
+        raise ValueError("give name, or x and y, or region, or clear=true")
+    seconds = max(1.0, min(120.0, float(args.get("seconds") or 10)))
+    COORD.notes([{"box": list(box), "text": words, "until": time.time() + seconds}], bool(args.get("keep")))
+    return f"Showing {what} to the user for {seconds:g} s. Nothing was clicked, and it is not in your screenshots."
+
+
 def t_click_element(args):
     global _target
     name = _first(args.get("name"), args.get("selector"))
@@ -1872,6 +1992,8 @@ def t_click_element(args):
             node, path, enabled = item
             if not enabled:
                 raise RuntimeError(f"{path} is greyed out")
+            at = _cursor()
+            _warn(path.split(" > ")[-1], "menu item", (at.x - 18, at.y - 18, at.x + 18, at.y + 18))
             _activate(app)
             if not node.do("AXPress"):
                 raise RuntimeError(f"{path} refused the click. Open its menu first")
@@ -1891,11 +2013,22 @@ def t_click_element(args):
         win = roots[0] if roots[0].get("AXRole") == "AXWindow" else None
         if not (_raise(app, win) if win else _activate(app)):
             raise RuntimeError(f"could not bring {where} forward")
+    if is_grave(e.name, e.role):
+        p = _aim(e)
+        _warn(e.name, e.role, _around(e, p))
+        if not e.node.box():
+            raise RuntimeError(f"{e.describe()} has gone: nothing was clicked")
     _click_at(_go_to(app, e), clicks=2 if double else 1)
     if app:
         _target = app
     time.sleep(0.35)
     return f"Clicked {e.describe()} in {where}." + _news(before)
+
+
+def _around(e, p):
+    """Its box on the screen (x0, y0, x1, y1), once _aim() has brought it into view."""
+    b = e.node.box()
+    return (b[0], b[1], b[0] + b[2], b[1] + b[3]) if b else (p.x - 18, p.y - 18, p.x + 18, p.y + 18)
 
 
 def _go_to(app, e):
@@ -2046,6 +2179,8 @@ def t_batch(args):
             out.append({"type": "text", "text": f"step {i + 1}: unknown action {name!r}; stopped"})
             break
         try:
+            if name in HANDS:
+                _yield()
             res = TOOLS[name][0](ZOOM.plain(name, step))
         except Exception as e:
             out.append({"type": "text", "text": f"step {i + 1} ({name}) failed: {e}; stopped"})
@@ -2416,6 +2551,7 @@ def _scroll_behind(w, args):
 
 ACTIONS = ("click", "move_mouse", "drag", "scroll", "type_text", "key", "hotkey", "open_application", "open_url",
            "click_element", "wait_for", "window", "background")
+HANDS = frozenset(ACTIONS) - {"wait_for", "background"}  # they wait for the user to let go
 
 # (function, description, properties, required, read_only, screenshot_after)
 TOOLS = {
@@ -2472,6 +2608,11 @@ TOOLS = {
                                        "menu is chosen directly, also by its path: \"View > Sort By > Size\". Names are in the language of the interface. double=true opens files. "
                                        "nth: which one, if several have this name (1 is the first).",
                       {"name": _S, "role": _S, "app": _S, "double": {"type": "boolean"}, "nth": {"type": "integer"}}, ["name"], False, True),
+    "show": (t_show, "Show something to the user without touching it: a ring around it, with a few words. Use it to teach, to answer "
+                     "'where is...?', or to have them do what only they may do. name (with role, app, nth), or x and y, or region "
+                     "[x0,y0,x1,y1] in screenshot pixels. seconds: 10 by default. keep=true adds to what is shown; clear=true removes it.",
+             {"name": _S, "role": _S, "app": _S, "nth": {"type": "integer"}, **XY, "region": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4},
+              "text": _S, "seconds": {"type": "number"}, "keep": {"type": "boolean"}, "clear": {"type": "boolean"}}, [], True, False),
     "wait_for": (t_wait_for, "Wait until an element (name) or a window (window) appears, or disappears with gone=true. "
                              "timeout in seconds, 60 at most.",
                  {"name": _S, "window": _S, "role": _S, "app": _S, "gone": {"type": "boolean"}, "timeout": {"type": "number"}}, [], True, True),
@@ -2531,6 +2672,8 @@ def _tool_schema(name):
 def _call(name, args):
     _f, _d, _p, _r, _ro, after = TOOLS[name]
     args = ZOOM.plain(name, args)
+    if name in HANDS:
+        _yield()
     res = _f(args)
     content = res if isinstance(res, list) else [{"type": "text", "text": str(res)}]
     if after and args.get("screenshot_after"):

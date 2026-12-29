@@ -5,6 +5,7 @@ They can be unit-tested on any platform.
 """
 from __future__ import annotations
 
+import re
 import unicodedata
 from urllib.parse import urlsplit
 
@@ -85,6 +86,18 @@ def best_rank_only(items, query: str, role: str = ""):
     best = found[0][0]
     kept = [(r, e) for r, e in found if r == best or r < 3]
     return kept, best
+
+
+# What cannot be taken back, or reaches somebody else: whole words, folded by norm()
+_GRAVE = re.compile(r"\b(send|delete|erase|buy|purchase|pay|place (your )?order|publish|post|submit|empty (trash|bin)|uninstall"
+                    r"|envoyer|supprimer|effacer|acheter|payer|commander|passer (la )?commande|publier|vider la corbeille|desinstaller)\b")
+_NOT = re.compile(r"\b(don't|do not|cancel|undo|ne pas|annuler)\b")
+
+
+def is_grave(name, role):
+    """Does a button say that it sends, pays or deletes? Only a sign: many such buttons have another name, or none."""
+    s = norm(name)
+    return any(k in role for k in ("button", "menu item", "link")) and len(s) <= 60 and bool(_GRAVE.search(s)) and not _NOT.search(s)
 
 
 def _over(a, b):
