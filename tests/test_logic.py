@@ -14,7 +14,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from bolokoni_mcp import i18n
-from bolokoni_mcp.util import ZoomView, norm, match_elements, best_rank_only, is_grave, the_one, WEAK_ROLES, ROLE_KINDS
+from bolokoni_mcp.util import ZoomView, norm, match_elements, best_rank_only, batch_step, is_grave, the_one, WEAK_ROLES, ROLE_KINDS
 
 MAC = sys.platform == "darwin"  # its server can only be loaded there
 if MAC:
@@ -33,6 +33,33 @@ class FakeElement:
 
     def describe(self):
         return f'{self.role} "{self.name}"'
+
+
+class TestBatch(unittest.TestCase):
+    def test_both_ways_to_write_a_step(self):
+        self.assertEqual(batch_step({"action": "key", "keys": "a"}), ("key", {"keys": "a"}))
+        for step in ({"tool": "window", "arguments": {"action": "close", "window": "x"}}, {"tool": "window", "action": "close", "window": "x"}):
+            self.assertEqual(batch_step(step), ("window", {"action": "close", "window": "x"}))
+        self.assertEqual(batch_step({"tool": "screenshot", "arguments": None}), ("screenshot", {}))
+
+    @unittest.skipUnless(MAC, "macOS")
+    def test_waits_for_what_a_step_brings(self):
+        from bolokoni_mcp import macos
+        tries, seen = [], []
+        def click(args):
+            tries.append(args)
+            if len(tries) < 3:
+                raise macos.NotThere("no element named 'OK'")
+            return "clicked"
+        def refuse(args):
+            seen.append(args)
+            raise ValueError("no")
+        tools = {"click_element": (click,), "background": (refuse,)}
+        with mock.patch.dict(macos.TOOLS, tools), mock.patch.object(macos, "REST", 0):
+            out = macos.t_batch({"screenshot": False, "actions": [
+                {"action": "click_element", "name": "OK"}, {"tool": "background", "arguments": {"action": "click", "window": "w"}}, {"action": "click_element"}]})
+        self.assertEqual([c["text"] for c in out], ["1. clicked", "step 2 (background) failed: no; stopped"])
+        self.assertEqual((len(tries), seen), (3, [{"action": "click", "window": "w"}]))  # another refusal is not tried again
 
 
 class TestGrave(unittest.TestCase):

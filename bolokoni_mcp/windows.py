@@ -19,7 +19,7 @@ import time
 from . import __version__ as SERVER_VERSION, i18n
 from . import winapi as w
 from .agents import AGENT_TOOLS, INSTRUCTIONS as AGENT_INSTRUCTIONS, Coordinator, with_agent_tools
-from .util import ZoomView, match_elements, norm, the_one
+from .util import ZoomView, batch_step, match_elements, norm, the_one
 from .workflow import SequenceEngine
 
 MAX_WIDTH = int(os.environ.get("BOLOKONI_MAX_WIDTH", "1280"))
@@ -1035,8 +1035,7 @@ def t_batch(args):
     if len(actions) > 50:
         raise ValueError("at most 50 actions per batch")
     for i, step in enumerate(actions):
-        step = dict(step)
-        name = step.pop("action", None)
+        name, step = batch_step(step)
         if name not in TOOLS or name in ("batch", "run_sequence"):
             out.append({"type": "text", "text": f"step {i + 1}: unknown action {name!r}; stopped"})
             break
@@ -1128,8 +1127,9 @@ TOOLS = {
     "check_permissions": (t_status, "Same as status: Windows asks for no permission.", {}, [], True, False),
     "status": (t_status, "Session state: platform, screen size and scale, locked or not, server version.", {}, [], True, False),
     "batch": (t_batch, "Run several actions in ONE call, then return a screenshot (default). Each item is {\"action\": <tool name>, ...its arguments}, e.g. "
-                       "[{\"action\":\"click_element\",\"name\":\"Search\"},{\"action\":\"type_text\",\"text\":\"hi\\n\"}]. Stops at the first failing step. "
-                       "Prefer this when you can predict the next steps.",
+                       "[{\"action\":\"click_element\",\"name\":\"Search\"},{\"action\":\"type_text\",\"text\":\"hi\\n\"}]. For a tool that has an argument named action, write "
+                       "{\"tool\":\"window\",\"arguments\":{\"action\":\"close\",...}}. Stops at the first failing step. "
+                       "Much faster than one call per step: prefer it whenever you can predict the next steps.",
               {"actions": {"type": "array", "items": {"type": "object"}}, "screenshot": B, "settle": N, "pause": N}, ["actions"], False, True),
     "run_sequence": (t_run_sequence, "Execute a sequence of desktop actions with intelligence between steps: wait for elements before acting, skip missing ones, "
                                      "repeat, pause, and screenshot after each step. Each step is {\"action\": <tool>, \"args\": {...}, \"wait_for\": {...}, "
@@ -1202,7 +1202,7 @@ def _handle(req):
                 "serverInfo": {"name": "bolokoni", "version": SERVER_VERSION},
                 "instructions": "Control this Windows computer. To click, use click_element with the visible name; to manage windows, use window. Only for "
                                 "things without a name, take a screenshot and act with its pixel coordinates. find_elements is faster than a screenshot. "
-                                "Use batch when you can predict the next steps." + AGENT_INSTRUCTIONS + i18n.instructions()}
+                                "Each call costs the user several seconds of waiting, whatever it does: plan ahead and send all the steps you can predict in one batch." + AGENT_INSTRUCTIONS + i18n.instructions()}
     if method == "ping":
         return {}
     if method == "tools/list":

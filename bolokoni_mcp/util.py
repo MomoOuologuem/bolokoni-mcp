@@ -88,6 +88,16 @@ def best_rank_only(items, query: str, role: str = ""):
     return kept, best
 
 
+def batch_step(step):
+    """(tool, arguments) of a step: {"action": tool, ...arguments}, or {"tool": tool, "arguments": {...}}.
+    The second is for the tools that have an argument named action, such as window."""
+    step = dict(step)
+    if "tool" not in step:
+        return step.pop("action", None), step
+    name, inside = step.pop("tool"), step.pop("arguments", None)
+    return name, {**step, **(inside if isinstance(inside, dict) else {})}
+
+
 # What cannot be taken back, or reaches somebody else: whole words, folded by norm()
 _GRAVE = re.compile(r"\b(send|delete|erase|buy|purchase|pay|place (your )?order|publish|post|submit|empty (trash|bin)|uninstall"
                     r"|envoyer|supprimer|effacer|acheter|payer|commander|passer (la )?commande|publier|vider la corbeille|desinstaller)\b")

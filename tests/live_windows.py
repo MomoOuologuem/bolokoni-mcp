@@ -306,6 +306,8 @@ foreach ($n in 12, 13) {
   [void](Put Label 20 $y 100 24 @{ Text = "Facture $n" })
   foreach ($t in 'Modifier', 'Supprimer') { $b = Put Button (130 + 130 * ($t -eq 'Supprimer')) $y 110 32 @{ Text = $t; Tag = $n }; $b.Add_Click({ param($s, $a) Say 'click' $s.Text $s.Tag }) }
 }
+$f.Add_Activated({ Say 'front' '' '' })
+$f.Add_FormClosed({ Say 'closed' '' '' })
 [System.Windows.Forms.Application]::Run($f)
 '''
 
@@ -660,7 +662,27 @@ def same_name(b):
     except Refused as e:
         said, refused = str(e), True
     check("nth=3 is refused, and nothing is clicked", refused and "nth is 3" in said and not app.heard("click", seconds=1), said)
+    one_call(b, app, title)
     app.close()
+
+
+def one_call(b, app, title):
+    """Several steps in one batch, with a tool that has an argument named action."""
+    window = lambda action: {"tool": "window", "arguments": {"window": title, "action": action}}
+    press = lambda name, **more: {"action": "click_element", "name": name, "app": title, **more}
+    b("window", window=title, action="minimize", agent="Awa")
+    app.mark()
+    said = b("batch", actions=[window("focus"), press("Absent"), window("close")], screenshot=False, agent="Awa")
+    check("a batch stops at the step that fails", "step 2 (click_element) failed" in said and not app.heard("closed", seconds=1) and w.exists(app.hwnd), said)
+    b("window", window=title, action="minimize", agent="Awa")
+    app.mark()
+    said = b("batch", actions=[window("focus"), press("Modifier", nth=2), window("close")], agent="Awa")
+    app.heard("closed")
+    kinds, clicks = [e["e"] for e in app.events()], [(e["n"], str(e["v"])) for e in app.events("click")]
+    check("one batch brings the window forward, clicks, then closes it, each once and in order",
+          kinds[:1] == ["front"] and kinds[-1:] == ["closed"] and kinds.count("closed") == 1 and clicks == [("Modifier", "13")] and until(lambda: not w.exists(app.hwnd)),
+          f"{kinds} {clicks} {b.took:.1f} s {said}")
+    check("and shows the screen at the end", len(b.images) == 1, len(b.images))
 
 
 def follows(path):
